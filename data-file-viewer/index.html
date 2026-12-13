@@ -1,0 +1,1250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; worker-src 'self' blob:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Data File Viewer</title>
+<style>
+/* VOICE: plain, utilitarian, an engineer's tool
+   IDEA: a controller point list / object browser
+   PICTURE: the working tree + object panel itself
+   COLOUR and TYPE: deep green field band, white panes, coral for warnings; system fonts (no outside requests)
+   LAYOUT: top bar, sidebar tree on the left, detail pane on the right; stacks on phones */
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0f1714);--panel:light-dark(#f4f7f5,#16211d);--ink:light-dark(#14201b,#e3ece7);--mute:light-dark(#5c6b64,#93a39b);--line:light-dark(#dbe3df,#2a3832);--brand:#00463c;--acc:light-dark(#00695a,#7fd8c4);--warn:#ff6f59;--hl:light-dark(#e6f5c8,#2c3d1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+/* Root size grows with the screen (16px on phones up to ~19px on large monitors), honours the browser's own font-size setting (rem), and the Text size button multiplies it */
+html{font-size:calc(var(--scale,1)*clamp(1rem,.875rem + .3vw,1.1875rem))}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 system-ui,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;overflow:hidden}
+code,pre,.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:.875rem}
+button,input,select{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#app{display:grid;grid-template-rows:auto 1fr;height:100vh}
+header{background:var(--brand);color:#fff;display:flex;flex-wrap:wrap;gap:.625rem;align-items:center;padding:.625rem 1rem}
+header h1{font-size:1.0625rem;margin:0 8px 0 0;font-weight:700;white-space:nowrap}
+header .f{opacity:.8;font-size:.875rem}
+header .clr{flex:1 1 16rem}
+header input[type=search]{width:100%;padding:.5rem .75rem;border-radius:6px;border:0;background:#fff;color:#14201b;font-size:1rem}
+.btn{background:transparent;border:1px solid currentColor;border-radius:6px;padding:.4rem .75rem;cursor:pointer;min-height:2.5rem;display:inline-flex;align-items:center;white-space:nowrap}
+.btn:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--warn);outline-offset:2px}
+header .btn{color:#fff}
+#main{display:grid;grid-template-columns:minmax(14rem,clamp(16rem,24vw,24rem)) minmax(0,1fr);min-height:0}
+aside{border-right:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;min-height:0}
+aside .ctl{display:flex;gap:6px;padding:10px;border-bottom:1px solid var(--line)}
+aside select,aside input{flex:1;padding:.4rem .5rem;min-height:2.5rem;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+#tree{overflow:auto;flex:1;padding:6px 0 30px;font-size:.9375rem}
+.n{display:flex;align-items:center;gap:4px;padding:.2rem .5rem;min-height:1.9rem;cursor:pointer;white-space:nowrap;border-radius:4px;margin:0 4px}
+.n:hover{background:var(--hl)}.n.sel{background:var(--acc);color:var(--bg)}
+.n .tw{width:1rem;flex:none;text-align:center;color:var(--mute)}
+.n>span:nth-child(2){overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.n .ty{color:var(--mute);font-size:.8125rem;margin-left:6px;overflow:hidden;text-overflow:ellipsis;flex:0 2 auto;max-width:45%}
+.n.sel .ty{color:inherit;opacity:.8}
+.kids{padding-left:.9rem}
+.tmore{padding:.2rem .75rem;margin:.2rem 0}
+.gap{display:block;color:var(--mute);font-style:italic;padding-left:6ch;margin:.1rem 0}
+section#view{overflow:auto;padding:1.25rem clamp(.875rem,3vw,2.5rem) 4rem}
+#view>*{max-width:110rem}
+@media(max-width:48em){#main{grid-template-columns:1fr;grid-template-rows:38vh 1fr}header h1{flex:1 1 calc(100% - 9rem)}aside{border-right:0;border-bottom:1px solid var(--line)}}
+</style>
+<div id="app">
+<header>
+  <button class="btn side" id="side" aria-controls="sidebar" aria-expanded="true" title="Hide or show the list on the left"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="2" y="3" width="6" height="14" rx="2" fill="currentColor"/></svg><span>Hide list</span></button>
+  <h1>Data File Viewer</h1>
+  <button class="btn" id="home">⌂ Home</button>
+  <button class="btn" id="back" title="Back (Alt+←)">← Back</button>
+  <span class="clr"><input type="search" id="q" placeholder="Search anything in the file…" disabled><button class="x" type="button" data-clear="q" aria-label="Clear search" title="Clear">×</button></span>
+  <button class="btn" id="readme" title="How to use this viewer">Read me</button>
+  <button class="btn" id="tsize" title="Make text bigger or smaller">Text size: Normal</button>
+  <label class="btn open" for="file">Open file…</label>
+  <input type="file" id="file" accept="*/*" hidden>
+</header>
+<div id="main">
+<aside id="sidebar">
+  <div class="ctl">
+    <select id="mode" aria-label="Tree mode"><option value="type" selected>Group by type</option><option value="struct">Show as in the file</option><option value="path">Group by location (DeviceId)</option></select>
+  </div>
+  <div class="ctl"><span class="clr"><input id="tf" placeholder="Filter tree…" aria-label="Filter tree"><button class="x" type="button" data-clear="tf" aria-label="Clear filter" title="Clear">×</button></span></div>
+  <div id="tree"></div>
+</aside>
+<section id="view"></section>
+</div>
+</div>
+
+<style>
+.drop{border:2px dashed var(--line);border-radius:12px;padding:3rem 1.5rem;text-align:center;max-width:46rem;margin:6vh auto}
+.drop.over{border-color:var(--acc);background:var(--hl)}
+.drop h2{font-size:1.75rem;margin:0 0 8px;line-height:1.1}
+.drop p{color:var(--mute);max-width:56ch;margin:8px auto}
+h2.t{font-size:1.625rem;line-height:1.1;margin:0 0 4px;word-break:break-word}
+.sub{color:var(--mute);margin:0 0 16px}
+.crumbs{position:sticky;top:-20px;z-index:2;background:var(--bg);display:flex;flex-wrap:wrap;align-items:center;gap:4px;padding:10px 0;margin:-10px 0 12px;border-bottom:1px solid var(--line)}
+.crumbs .lbl{font-size:.875rem;color:var(--mute);margin-right:4px}
+.crumbs button{border:1px solid var(--line);background:var(--panel);border-radius:6px;padding:5px 10px;cursor:pointer;font-size:.9375rem;min-height:2.25rem;max-width:min(28ch,60vw);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.crumbs button:hover{border-color:var(--acc);color:var(--acc)}
+.crumbs .cur{padding:5px 10px;font-weight:600;font-size:0.875rem;background:var(--hl);border-radius:6px}
+.crumbs .sep{color:var(--mute)}
+a.l{color:var(--acc);cursor:pointer;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+.finfo{background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden;margin:4px 0 28px}
+.finfo .fh{background:var(--brand);color:#fff;font-weight:600;font-size:0.875rem;padding:8px 16px}
+.finfo .fb{padding:14px 16px}
+.finfo dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0}
+.finfo dt{color:var(--mute);font-size:0.875rem}.finfo dd{margin:0;word-break:break-word}
+.stats{display:flex;flex-wrap:wrap;gap:24px;margin:16px 0 4px}
+.stats div{border-top:3px solid var(--brand);padding-top:6px}
+.stats b{display:block;font-size:1.625rem}
+.stats span{color:var(--mute);font-size:.875rem}
+table{border-collapse:collapse;width:100%;font-size:.9375rem}
+th,td{text-align:left;padding:5px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:var(--panel);cursor:pointer;white-space:nowrap;font-weight:600}
+td.k{color:var(--mute);white-space:nowrap;width:1%}
+td.v{word-break:break-word}
+td.num{text-align:right}
+.scroll{overflow-x:auto;border:1px solid var(--line);border-radius:8px}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;overflow-x:auto;margin:0}
+.ln{color:var(--mute);user-select:none;display:inline-block;width:6ch;text-align:right;margin-right:12px}
+.tabs{display:flex;gap:4px;margin:16px 0 10px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tabs button{border:0;background:none;padding:.5rem .875rem;cursor:pointer;border-bottom:3px solid transparent;min-height:2.5rem}
+.tabs button.on{border-color:var(--brand);font-weight:600}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.bar input{padding:.4rem .625rem;min-height:2.5rem;border:1px solid var(--line);border-radius:6px;background:var(--bg);flex:1 1 200px;max-width:360px}
+.bar .btn{color:var(--acc)}
+.res{padding:8px 0;border-bottom:1px solid var(--line)}
+.res .s{color:var(--mute);font-size:.875rem}
+mark{background:var(--hl);color:inherit;padding:0 1px}
+.note{color:var(--mute);font-size:.875rem;margin:8px 0}
+.warn{color:var(--warn)}
+.meter{height:6px;background:var(--brand);border-radius:3px}
+.imgv{margin:0 0 1.75rem;padding:.75rem;border:1px solid var(--line);border-radius:10px;text-align:center;overflow:auto;max-height:80vh;
+  background:repeating-conic-gradient(var(--panel) 0 25%,var(--bg) 0 50%) 0 0/20px 20px;cursor:zoom-in}
+.imgv img{max-width:100%;max-height:72vh;vertical-align:middle}
+.imgv.full{cursor:zoom-out}.imgv.full img{max-width:none;max-height:none}
+.finfo .fh{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem}
+.fhb{display:flex;gap:.5rem;flex-wrap:wrap}
+.fhb button{background:transparent;color:#fff;border:1px solid rgb(255 255 255/.6);border-radius:6px;padding:.25rem .75rem;min-height:2.25rem;cursor:pointer;font:inherit;font-weight:600}
+.fhb button:hover{background:rgb(255 255 255/.12);border-color:#fff}
+.fhb button.on,.fhb button.on:hover{background:#ffd166;color:#1b2a25;border-color:#ffd166;cursor:default}
+header .btn.open{background:#ffd166;color:#1b2a25;border-color:#ffd166;font-weight:700}
+header .btn.open:hover{background:#ffc23d;border-color:#ffc23d}
+.pdfv{margin:0 0 1.75rem}
+.pdfpg{border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:.75rem;overflow:auto;text-align:center}
+.pdfpg.zoomed{max-height:85vh}
+.pdfpg canvas{background:#fff;box-shadow:0 1px 6px rgb(0 0 0/.18);max-width:none}
+.pnav input,.pdfv input{width:5.5em;padding:.3rem .4rem;min-height:2.25rem;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+.btn:disabled{opacity:.4;cursor:default}
+pre.wrap{white-space:pre-wrap;overflow-wrap:anywhere}
+/* clear (×) buttons inside text boxes: shown only when there is text */
+.clr{position:relative;display:flex;flex:1;align-items:center}
+.clr input{width:100%;padding-right:2.4rem!important}
+.clr .x{position:absolute;right:.3rem;top:50%;transform:translateY(-50%);width:2rem;height:2rem;border:0;border-radius:50%;background:transparent;color:inherit;opacity:.6;font-size:1.3rem;line-height:1;cursor:pointer}
+header .clr .x{color:#14201b}
+.clr .x:hover,.clr .x:focus-visible{opacity:1;background:rgb(127 127 127/.18)}
+.clr input:placeholder-shown+.x{display:none}
+.clr.rows{flex:1 1 200px;max-width:360px}.bar .clr.rows input{max-width:none}
+input[type=search]::-webkit-search-cancel-button{display:none}
+/* hide/show the side list */
+header .btn.side{background:#ffd166;color:#1b2a25;border-color:#ffd166;font-weight:700;gap:.4rem}
+header .btn.side:hover{background:#ffc23d;border-color:#ffc23d}
+#app.noside #main{grid-template-columns:minmax(0,1fr);grid-template-rows:1fr}
+#app.noside aside{display:none}
+.readme{max-width:62rem}
+.readme h1{font-size:1.75rem;margin:.2rem 0 .6rem}.readme h2{font-size:1.35rem;margin:1.6rem 0 .5rem}.readme h3{font-size:1.1rem;margin:1.2rem 0 .4rem}
+.readme hr{border:0;border-top:1px solid var(--line);margin:1.5rem 0}
+.readme code{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:0 .25em;font-size:.875em}
+.readme li{margin:.2rem 0}.readme table{margin:.4rem 0}.readme td,.readme th{white-space:normal}
+.readme a.ext{color:var(--acc)}
+.toast{position:fixed;bottom:16px;right:16px;background:var(--brand);color:#fff;padding:8px 14px;border-radius:6px;opacity:0;transition:opacity .2s}
+.toast.on{opacity:1}
+</style>
+<style>
+.modal{position:fixed;inset:0;background:rgb(0 0 0/.45);display:grid;place-items:center;padding:16px;z-index:10}
+.modal[hidden]{display:none}
+.modal .box{background:var(--bg);color:var(--ink);border-radius:12px;max-width:30rem;width:100%;overflow:hidden;box-shadow:0 12px 40px rgb(0 0 0/.3)}
+.modal .hd{background:var(--warn);color:#fff;font-weight:600;padding:10px 18px}
+.modal .bd{padding:16px 18px}
+.modal .bd p{margin:0 0 10px}
+.modal .ft{display:flex;gap:10px;justify-content:flex-end;padding:0 18px 16px;flex-wrap:wrap}
+.modal .ft button{min-height:2.75rem;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:600}
+#mOpen{background:var(--brand);color:#fff;border:0}
+#mCancel{background:none;border:1px solid var(--line);color:var(--ink)}
+</style>
+<div class="modal" id="modal" hidden role="dialog" aria-modal="true" aria-labelledby="mHd">
+  <div class="box"><div class="hd" id="mHd">Large file</div><div class="bd" id="mBd"></div>
+  <div class="ft"><button id="mCancel">Cancel</button><button id="mOpen">Open anyway</button></div></div>
+</div>
+<template id="readmeTpl"><h1>Data File Viewer</h1>
+<p>A browser tool that makes Andover Continuum <code>.dmp</code> dump files readable again: clickable tree, item pages, sortable tables, search. It also opens other common file types. Everything runs in the browser; files never leave the computer.</p>
+<ul>
+<li><strong>Source:</strong> github.com/dcarani2/it-tools (folder <code>data-file-viewer</code>)</li>
+<li><strong>Offline version:</strong> <code>data-file-viewer.html</code>, a single file you can open in any modern browser (Chrome, Edge, Firefox, Safari)</li>
+<li><strong>Built:</strong> December 2026, with Claude</li>
+</ul>
+<hr />
+<h2>Using it</h2>
+<ol>
+<li>Click <strong>Open file…</strong> (yellow, top right) or drag a file onto the page.</li>
+<li>The <strong>File information</strong> box shows the file's name, size and type. Its <strong>Parsed / Source</strong> switch changes what's shown below it:<ul>
+<li><strong>Parsed</strong> (default): what the viewer understood, meaning types of item, the top level, and any picture or PDF page.</li>
+<li><strong>Source</strong>: the file exactly as written. Long files are split into pages at natural break points (between objects or functions). One enormous line gets <strong>Show more</strong>. Non-text files are shown as a hex dump.</li>
+</ul>
+</li>
+<li>The <strong>sidebar</strong> lists every item. The dropdown changes the grouping: <em>Group by type</em> (default), <em>Show as in the file</em>, <em>Group by location (DeviceId)</em>. Arrows open and close branches. <strong>Hide list</strong> (yellow, top left) hides the sidebar.</li>
+<li><strong>Item pages</strong> have tabs: <em>Details</em> (key : value), <em>Text / code</em>, <em>Contains</em>, <em>Mentioned by</em> (what refers to this item), <em>Original text</em> (exact lines from the file).</li>
+<li><strong>Underlined names</strong> are links. They go straight to the item, or to a search when several items share the name. A value is never linked to the page you're already on.</li>
+<li><strong>Type tables:</strong> click any type to see every item of that type in a sortable, filterable table. <strong>Copy as CSV</strong> copies it for pasting into Excel. Big tables show 1,000 rows at a time.</li>
+<li><strong>Search</strong> (top bar) covers names, types, values and program text. Every text box has an <strong>×</strong> to clear it, and Escape also clears.</li>
+<li><strong>Text size</strong> steps through Normal, Large, Larger and Largest. Text also scales with screen size and follows the browser's own font setting.</li>
+<li><strong>Read me</strong> (top bar) opens this guide inside the viewer, with or without a file open.</li>
+<li><strong>Sectionless lines:</strong> lines that sit outside every section (file headers, stray notes) are collected in one item. Gaps are labeled, e.g. "line 4: blank" or "lines 9–18: inside ACX1".</li>
+</ol>
+<h3>File types</h3>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>File</th>
+<th>What you get</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Andover Continuum dump (.dmp)</td>
+<td>Full tree of controllers and objects, program code with links, the main purpose of this tool</td>
+</tr>
+<tr>
+<td>XML (e.g. EcoStruxure exports)</td>
+<td>Tree that follows the nesting in the file</td>
+</tr>
+<tr>
+<td>JSON</td>
+<td>Tree of objects and lists</td>
+</tr>
+<tr>
+<td>CSV / tab / semicolon / pipe-separated</td>
+<td>Every row is an item, so the whole file becomes one sortable table</td>
+</tr>
+<tr>
+<td>Settings files (.ini)</td>
+<td>One item per <code>[Section]</code></td>
+</tr>
+<tr>
+<td>Plain text / logs</td>
+<td>Indented sections become items; the rest is grouped 200 lines at a time</td>
+</tr>
+<tr>
+<td>Images (PNG, JPEG, GIF, WebP, BMP, ICO, SVG)</td>
+<td>Preview (click to switch between fit and actual size) plus pixel size</td>
+</tr>
+<tr>
+<td>PDF</td>
+<td>Pages drawn as pictures, plus each page's text in the tree and search</td>
+</tr>
+<tr>
+<td>Other non-text files (Windows crash dumps, database backups, ZIP…)</td>
+<td>Says what the file is and what opens it, and pulls out readable text</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2>Limits and behavior worth knowing</h2>
+<ul>
+<li><strong>Text file size:</strong> the limit is worked out from the browser. Chrome and Edge report their memory; Firefox and Safari get a safe ~170 MB default. The test browser allowed about 298 MB. A warning pop-up appears from about 40% of the limit. Binary files (crash dumps etc.) have no limit; they're read 8 MB at a time.</li>
+<li><strong>PDFs, offline copy:</strong> the published version ships PDF.js (Mozilla's PDF reader, v6.4.299) in its own files. The offline single file downloads PDF.js from cdnjs the first time a PDF is opened. Only the reader is downloaded, never the PDF. With no internet it falls back to the basic binary view with a note.</li>
+<li><strong>PDFs, other cases:</strong> password-protected PDFs say so, damaged ones say they're damaged, and PDF text is read from up to 3,000 pages. PDF.js sometimes runs on the page itself instead of a background helper, which is slower on huge PDFs but otherwise identical.</li>
+<li><strong>Sidebar:</strong> shows up to 500 entries per open branch, then "…and N more". Use the filter box to find the rest.</li>
+<li><strong>Remembered in the browser:</strong> the text size and sidebar choice (per browser, not per user).</li>
+</ul>
+<hr />
+<h2>How it's built (for future changes)</h2>
+<p>One HTML file: CSS, then markup, then one script wrapped in <code>(()=&gt;{ … })()</code>. No build step, and no libraries apart from PDF.js, loaded only for PDFs.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Look for</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Continuum parser</td>
+<td><code>function parseDump(text)</code></td>
+<td><strong>Deliberately unchanged since the first version.</strong> It's data-driven: any word that appears as <code>EndXxx</code> becomes a block keyword. Lines like <code>Xxx</code>, <code>Xxx : name</code> or <code>BeginXxx</code> open blocks. <code>Key : Value</code> lines become details, and other lines become text. Pure-text <code>BeginText…EndText</code> blocks are folded into their parent.</td>
+</tr>
+<tr>
+<td>Other readers</td>
+<td><code>parseJSON</code>, <code>parseXML</code>, <code>parseINI</code>, <code>parseCSV</code>, <code>parseText</code>, <code>parseBinary</code> / <code>scanBinaryFile</code>, <code>readImage</code>, <code>readPdf</code></td>
+<td>Each builds the same item shape, then <code>finish()</code> adds ids and indexes</td>
+</tr>
+<tr>
+<td>Choosing a reader</td>
+<td><code>readAny()</code> and <code>load()</code></td>
+<td>Order: image signature, then PDF, then binary, then Continuum/blocks, JSON, XML, INI, CSV, plain text</td>
+</tr>
+<tr>
+<td>Sectionless</td>
+<td><code>addSectionless()</code></td>
+<td>Runs after parsing and works from the top-level sections' line ranges, so no reader changes</td>
+</tr>
+<tr>
+<td>Views</td>
+<td><code>renderHome</code>, <code>renderObj</code>, <code>renderType</code>, <code>renderSearch</code>, <code>renderSource</code></td>
+<td>All go through <code>render()</code>, which has an error safety net</td>
+</tr>
+<tr>
+<td>Tree</td>
+<td><code>buildTree</code>, <code>drawTree</code>, <code>syncTree</code></td>
+<td>Rules are written in the comment above <code>buildTree</code></td>
+</tr>
+<tr>
+<td>Paging in Source</td>
+<td><code>paginate()</code></td>
+<td>~1,200 lines a page; backs up to a blank line or the least-indented line, never just before a closing line (<code>EndObject</code>, <code>}</code>, <code>&lt;/tag&gt;</code>)</td>
+</tr>
+</tbody>
+</table></div>
+<p><strong>Item shape:</strong> <code>{id, kind, name, type, attrs:[[key, value, line]], text:[], textStart, children:[], start, end, parent}</code></p>
+<h3>Safety measures (keep these if changing it)</h3>
+<ul>
+<li><strong>No HTML from file data.</strong> All file data goes through <code>esc()</code> before it's put on the page. Links and search highlights split the raw text first and escape each piece.</li>
+<li><strong>Content-Security-Policy meta tag.</strong> The page can only load from itself or cdnjs (PDF.js), and it can't contact any other server.</li>
+<li><strong>PDF.js settings.</strong> It runs with <code>isEvalSupported:false</code>. PDF scripts never run, and password and time-limit handling is in <code>readPdf()</code>.</li>
+<li><strong>Deep nesting.</strong> No recursion on file structure, and JSON/XML nesting is capped at 200 levels. Long "You are here" paths are shortened.</li>
+<li><strong>Huge lines.</strong> Lines over 4,000 characters skip pattern matching. Display is capped per line, and Source uses "Show more".</li>
+<li><strong>Overlapping opens.</strong> If a newer file is opened mid-read, the older one is dropped (<code>loadSeq</code>). History is fresh per file, and the previous image or PDF is freed.</li>
+<li><strong>Test-only settings.</strong> <code>window.__testWarnMB</code> and <code>window.__testLimitMB</code> lower the size thresholds. Only a test script can set them; real users never do.</li>
+</ul>
+<h3>What was tested (December 2026)</h3>
+<ul>
+<li>Continuum dumps from 0.5 to 3 MB, and a file with header, stray and footer lines</li>
+<li>XML, JSON, a 50,000-row CSV, INI, logs</li>
+<li>Images, 1- and 3-page PDFs, a locked PDF, a damaged PDF</li>
+<li>A fake crash dump, and a 200 MB binary</li>
+<li>13 deliberately malicious files: script-injection text in every field and in the file name, 20,000–100,000-level nesting, 3-million-character lines. All were safe, with no outside requests.</li>
+<li>Phone, laptop and 1440p screen sizes</li>
+</ul>
+<h3>Publishing notes</h3>
+<ul>
+<li><strong>Published artifact:</strong> has three files, <code>index.html</code> (this page), <code>pdf.min.js</code> and <code>pdf.worker.min.js</code> (PDF.js 6.4.299, copied from the <code>pdfjs-dist</code> npm package).</li>
+<li><strong>Updating the page:</strong> republish only <code>index.html</code>; the PDF.js files are kept.</li>
+<li><strong>Version ids:</strong> the version before PDF support was <code>1796658172-d3a7</code>. The final version is the latest in the artifact's history.</li>
+</ul></template>
+<div class="toast" id="toast"></div>
+
+<script>
+(()=>{
+/* ================= PARSER ================= */
+// Data-driven: any word that appears as "EndXxx" somewhere in the file becomes a block keyword.
+// Openers look like "Xxx", "Xxx : name" or "BeginXxx[ : name]". Inside a Begin-style block that holds
+// non key:value content (e.g. program text), only its own End closes it.
+function parseDump(text){
+  const lines=text.split(/\r\n|\r|\n/);
+  const endTok=new Set();
+  for(const l of lines){const m=/^\s*End([A-Za-z_]\w*)\s*$/.exec(l);if(m)endTok.add(m[1].toLowerCase())}
+  const mk=(kind,name,i,parent)=>({id:0,kind,name,type:'',attrs:[],text:[],textStart:-1,children:[],start:i,end:i,parent,begin:false});
+  const root=mk('Root','(file)',0,null);root.end=lines.length-1;
+  const all=[root];const stack=[root];
+  const kv=/^([A-Za-z_][\w\[\]\.]*)\s*:\s?(.*)$/;
+  for(let i=0;i<lines.length;i++){
+    const raw=lines[i],t=raw.trim(),top=stack[stack.length-1];
+    if(!t){if(top.text.length)top.text.push('');continue}
+    let m=/^End([A-Za-z_]\w*)$/.exec(t);
+    if(m&&endTok.has(m[1].toLowerCase())){
+      const k=m[1].toLowerCase();
+      let j=stack.length-1;
+      if(top.begin&&top.kind.toLowerCase()!==k&&top.text.length){ /* inside raw text: not ours */ }
+      else{
+        while(j>0&&stack[j].kind.toLowerCase()!==k)j--;
+        if(j>0){while(stack.length>j){const b=stack.pop();b.end=i}continue}
+      }
+    }
+    // inside a begin-style raw block: everything is text
+    if(top.begin&&top.text.length){addText(top,raw,i);continue}
+    m=/^(Begin)?([A-Za-z_]\w*)(?:\s*:\s*(.*))?$/.exec(t);
+    if(m){
+      const word=m[2],isBegin=!!m[1]&&endTok.has(word.toLowerCase());
+      const plain=!m[1]&&endTok.has(word.toLowerCase());
+      if(isBegin||plain){
+        const b=mk(word,(m[3]||'').trim()||word,i,top);b.begin=isBegin;
+        b.id=all.length;all.push(b);top.children.push(b);stack.push(b);continue;
+      }
+    }
+    m=kv.exec(t);
+    if(m&&!top.text.length){
+      top.attrs.push([m[1],m[2].trim(),i]);
+      if(m[1].toLowerCase()==='type'&&!top.type)top.type=m[2].trim();
+      continue;
+    }
+    addText(top,raw,i);
+  }
+  while(stack.length>1){stack.pop().end=lines.length-1}
+  // Fold pure-text Begin blocks (e.g. BeginText…EndText program code) into their parent object
+  for(const b of all){
+    if(b.begin&&b.parent&&b.parent!==root&&!b.attrs.length&&!b.children.length&&b.text.length){
+      const p=b.parent;p.children=p.children.filter(c=>c!==b);
+      if(p.text.length)p.text.push('');else p.textStart=b.textStart;
+      while(b.text.length&&b.text[b.text.length-1]==='')b.text.pop();
+      const ind=Math.min(...b.text.filter(l=>l.trim()).map(l=>l.match(/^\s*/)[0].length));
+      p.text.push(...b.text.map(l=>l.slice(ind)));p.textLabel=b.kind;b.merged=true;
+    }
+  }
+  function addText(b,raw,i){if(b.textStart<0)b.textStart=i;b.text.push(raw.replace(/^\s{0,2}/,''))}
+  // indexes
+  const byName=new Map(),byType=new Map();
+  for(const o of all){
+    if(o===root||o.merged)continue;
+    const nm=o.name.toLowerCase();(byName.get(nm)||byName.set(nm,[]).get(nm)).push(o);
+    const ty=o.type||'('+o.kind+')';(byType.get(ty)||byType.set(ty,[]).get(ty)).push(o);
+    const al=attr(o,'Alias');if(al&&al.toLowerCase()!==nm){const a=al.toLowerCase();(byName.get(a)||byName.set(a,[]).get(a)).push(o)}
+  }
+  const used=new Set(all.filter(o=>o!==root).map(o=>o.kind.toLowerCase()));
+  return {lines,root,all,byName,byType,endTok:[...endTok].filter(k=>used.has(k))};
+}
+function attr(o,k){ // cached lookup table per item, built on first use
+  if(!o._m){o._m=new Map();for(const a of o.attrs){const kk=a[0].toLowerCase();if(!o._m.has(kk))o._m.set(kk,a[1])}}
+  return o._m.get(k.toLowerCase())??''}
+// Lower-cased text of everything in an item, built once and reused by search and "Mentioned by"
+function blob(o){return o._s??=(o.name+'\n'+o.type+'\n'+o.attrs.map(a=>a[0]+' : '+a[1]).join('\n')+'\n'+o.text.join('\n')).toLowerCase()}
+/* ================= OTHER FORMATS =================
+   Separate readers for non-Continuum files. Each builds the same item shape the viewer
+   already understands, then finish() adds ids and lookup indexes. parseDump above is unchanged. */
+function item(kind,name,type,parent,start,end){
+  const o={id:0,kind,name:String(name),type:type||'',attrs:[],text:[],textStart:-1,children:[],start:start??0,end:end??start??0,parent,begin:false};
+  if(parent)parent.children.push(o);return o;
+}
+function finish(root,lines){
+  const all=[],stack=[root];while(stack.length){const o=stack.pop();o.id=all.length;all.push(o);for(let i=o.children.length-1;i>=0;i--)stack.push(o.children[i])}
+  const byName=new Map(),byType=new Map();
+  for(const o of all){if(o===root)continue;
+    const nm=o.name.toLowerCase();(byName.get(nm)||byName.set(nm,[]).get(nm)).push(o);
+    const ty=o.type||'('+o.kind+')';(byType.get(ty)||byType.set(ty,[]).get(ty)).push(o)}
+  return {lines,root,all,byName,byType,endTok:[]};
+}
+const MAXV=400; // longest value kept in an attribute cell
+const short=v=>{v=String(v);return v.length>MAXV?v.slice(0,MAXV)+'…':v};
+
+function parseJSON(text,lines){
+  const data=JSON.parse(text);
+  const root=item('Root','(file)','',null,0,lines.length-1);root.noLines=true;
+  const pick=v=>v&&typeof v==='object'&&!Array.isArray(v)?(v.name??v.Name??v.id??v.ID??v.Id??v.title??v.key):undefined;
+  function add(v,name,type,parent,depth=0){
+    const o=item(Array.isArray(v)?'List':'Object',name,type,parent);o.noLines=true;
+    o.src=()=>{try{return JSON.stringify(v,null,2)}catch(e){return '(This part is nested too deeply to show as text.)'}};
+    const entries=Array.isArray(v)?v.map((x,i)=>[i,x]):Object.entries(v);
+    for(const [k,x] of entries){
+      if(x!==null&&typeof x==='object'){
+        const label=Array.isArray(v)?(pick(x)!==undefined?String(pick(x)):`${name} #${+k+1}`):k;
+        if(depth>200){o.attrs.push([label,'(nested too deeply to show; see Original text)',-1]);continue}
+        add(x,label,Array.isArray(v)?name:(Array.isArray(x)?'List':k),o,depth+1);
+      }else o.attrs.push([String(k),x===null?'null':short(x),-1]);
+    }
+    return o;
+  }
+  if(data!==null&&typeof data==='object'){
+    add(data,'File contents',Array.isArray(data)?'List':'Object',root);
+  }else root.attrs.push(['value',short(data),-1]);
+  return finish(root,lines);
+}
+
+function parseXML(text,lines){
+  const doc=new DOMParser().parseFromString(text,'application/xml');
+  if(doc.querySelector('parsererror'))throw new Error('not XML');
+  const root=item('Root','(file)','',null,0,lines.length-1);root.noLines=true;
+  const ser=new XMLSerializer();
+  function add(el,parent,depth=0){
+    const nm=el.getAttribute('name')||el.getAttribute('Name')||el.getAttribute('id')||el.getAttribute('ID')||el.getAttribute('key')||el.localName;
+    const o=item('Element',nm,el.localName,parent);o.noLines=true;o.src=()=>{try{return ser.serializeToString(el)}catch(e){return '(This part is nested too deeply to show as text.)'}};
+    for(const a of el.attributes)o.attrs.push([a.name,short(a.value),-1]);
+    for(const c of el.childNodes){
+      if(c.nodeType===1){
+        const leaf=!c.attributes.length&&![...c.childNodes].some(n=>n.nodeType===1);
+        if(leaf)o.attrs.push([c.localName,short(c.textContent.trim()),-1]);else if(depth>200)o.attrs.push([c.localName,'(nested too deeply to show; see Original text)',-1]);else add(c,o,depth+1);
+      }else if((c.nodeType===3||c.nodeType===4)&&c.nodeValue.trim())o.text.push(...c.nodeValue.trim().split(/\r?\n/));
+    }
+    return o;
+  }
+  add(doc.documentElement,root);
+  return finish(root,lines);
+}
+
+function parseINI(lines){
+  const root=item('Root','(file)','',null,0,lines.length-1);let sec=root;
+  lines.forEach((l,i)=>{
+    const t=l.trim();if(!t)return;
+    let m=/^\[(.+)\]$/.exec(t);
+    if(m){sec=item('Section',m[1].trim(),'Section',root,i,i);return}
+    if(sec!==root)sec.end=i;
+    m=t.length<4000?/^([^=;#]+?)\s*[=:]\s*(.*)$/.exec(t):null; // very long lines skip pattern matching
+    if(m&&!/^[;#]/.test(t))sec.attrs.push([m[1],m[2],i]);
+    else{if(sec.textStart<0)sec.textStart=i;sec.text.push(l)}
+  });
+  return finish(root,lines);
+}
+
+function splitCSV(text,d){ // quote-aware; returns rows with their starting line number
+  const rows=[];let row=[],f='',q=false,line=0,rowLine=0;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(q){if(c==='"'){if(text[i+1]==='"'){f+='"';i++}else q=false}else{if(c==='\n')line++;f+=c}continue}
+    if(c==='"')q=true;else if(c===d){row.push(f);f=''}
+    else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(f);f='';rows.push([row,rowLine]);row=[];line++;rowLine=line}
+    else f+=c}
+  if(f||row.length){row.push(f);rows.push([row,rowLine])}
+  return rows.filter(([r])=>r.length>1||r[0]!=='');
+}
+function csvDelim(lines){
+  const sample=lines.filter(l=>l.trim()).slice(0,20);if(sample.length<2)return null;
+  for(const d of [',','\t',';','|']){
+    const n=sample.map(l=>l.replace(/"[^"]*"/g,'').split(d).length-1);
+    if(n[0]>=1&&n.filter(x=>x===n[0]).length>=sample.length*0.8)return d;
+  }
+  return null;
+}
+function parseCSV(text,lines,d,fname){
+  const rows=splitCSV(text,d);const head=rows.shift()[0].map((h,i)=>h.trim()||'Column '+(i+1));
+  const root=item('Root','(file)','',null,0,lines.length-1);
+  const type='Rows of '+fname;
+  rows.forEach(([r,ln],i)=>{
+    const o=item('Row',(r[0]||'').trim()||'Row '+(i+1),type,root,ln,ln);
+    head.forEach((h,j)=>o.attrs.push([h,short(r[j]??''),ln]));
+  });
+  return finish(root,lines);
+}
+
+function parseText(lines){
+  // Unindented line followed by indented lines = a section. Runs of loose lines are grouped 200 at a time.
+  const root=item('Root','(file)','',null,0,lines.length-1);
+  const kvre=/^\s*([A-Za-z_][\w .\-\[\]\/]{0,40}?)\s*[:=]\s*(\S.*)$/;
+  let sec=null,chunk=null;
+  const body=(o,l,i)=>{const m=l.length<4000?kvre.exec(l):null;if(m&&!o.text.length)o.attrs.push([m[1],m[2],i]);else{if(o.textStart<0)o.textStart=i;o.text.push(l)}o.end=i};
+  for(let i=0;i<lines.length;i++){
+    const l=lines[i];if(!l.trim()){if(sec)sec.end=i;continue}
+    const indented=/^\s/.test(l);
+    if(indented&&sec){body(sec,l.replace(/^\s{0,4}/,''),i);continue}
+    const next=lines.slice(i+1).find(x=>x.trim());
+    if(!indented&&next&&/^\s/.test(next)){sec=item('Section',l.trim().slice(0,90),'Section',root,i,i);chunk=null;continue}
+    sec=null;
+    if(!chunk||chunk.text.length>=200){chunk=item('Lines','','Sectionless',root,i,i);chunk.textStart=i}
+    chunk.text.push(l);chunk.end=i;chunk.name=`Lines ${chunk.start+1}–${i+1}`;
+  }
+  return finish(root,lines);
+}
+
+const MAGIC=[
+  ['MDMP','Windows crash dump (minidump)','Made by Windows when a program crashes. To properly analyze it, open it in WinDbg with Microsoft symbols. Readable text pulled out below can still hint at the program or driver involved.'],
+  ['PAGEDU64','Windows full memory dump (64-bit)','A complete memory snapshot from a blue-screen crash. Needs WinDbg for real analysis; readable text is shown below.'],
+  ['PAGEDUMP','Windows full memory dump (32-bit)','A complete memory snapshot from a blue-screen crash. Needs WinDbg for real analysis; readable text is shown below.'],
+  ['PGDMP','PostgreSQL database backup','Restore it with pg_restore to see the data. Readable text is shown below.'],
+  ['TAPE','SQL Server backup (.bak)','Restore it in SQL Server to see the data. Readable text is shown below.'],
+  ['\x03\x00\x00EXPORT:','Oracle export file','Import it into Oracle (imp) to see the data. Readable text is shown below.'],
+  ['PK\x03\x04','ZIP archive (or Office file)','This is a compressed archive. Unzip it first, then open the files inside.'],
+  ['%PDF','PDF document','Open it in a PDF reader.'],
+  ['SQLite format 3','SQLite database','Open it with a SQLite browser. Readable text is shown below.'],
+];
+function looksUTF16(b){ // most high bytes zero AND the low bytes printable; zero-filled binary fails the second test
+  let n=0,z=0,pr=0;for(let i=0;i+1<Math.min(b.length,4000);i+=2){n++;if(b[i+1]===0){z++;const c=b[i];if(c===9||c===10||c===13||(c>31&&c<127))pr++}}
+  return n>=8&&z>n*0.6&&pr>z*0.9;
+}
+function isBinary(b){
+  if((b[0]===0xFF&&b[1]===0xFE)||(b[0]===0xFE&&b[1]===0xFF))return false;
+  const hs=String.fromCharCode(...b.slice(0,24));
+  if(MAGIC.some(([m])=>hs.startsWith(m)))return true; // known binary signature
+  // UTF-16 text: zero high bytes AND printable low bytes (zero-filled binary fails the second test)
+  if(looksUTF16(b))return false;
+  const n=Math.min(b.length,65536);let bad=0;
+  for(let i=0;i<n;i++){const c=b[i];if(c===0||(c<32&&c!==9&&c!==10&&c!==13))bad++}
+  return n>0&&bad/n>0.05;
+}
+// Pulls readable ASCII and UTF-16LE text (6+ chars) out of binary data. Fed in chunks, so file size doesn't matter.
+function strScanner(){
+  // Tracks where each run of readable characters starts and only builds text when a run ends (fast on GB-size files).
+  const strs=[],u16=new TextDecoder('utf-16le');
+  let aPre='',aAt=-1,uPre='',uAt=-1;  // runs carried over from the previous chunk
+  const feed=(b,off)=>{
+    const n=b.length;let as=aPre?0:-1,us=uPre?0:-1;
+    for(let i=0;i<n;i++){
+      const c=b[i],ok=c>31&&c<127;
+      if(ok){if(as<0){as=i;aAt=off+i}}
+      else if(as>=0){const len=i-as+aPre.length;if(len>=6)strs.push([aAt,aPre+String.fromCharCode.apply(null,b.subarray(as,i))]);as=-1;aPre=''}
+      if((i&1)===0&&i+1<n){
+        if(ok&&b[i+1]===0){if(us<0){us=i;uAt=off+i}}
+        else if(us>=0){const len=(i-us)/2+uPre.length;if(len>=6)strs.push([uAt,uPre+u16.decode(b.subarray(us,i))+'  (UTF-16)']);us=-1;uPre=''}
+      }
+      if(strs.length>=80000)return;
+    }
+    // carry unfinished runs into the next chunk (capped so a giant run can't eat memory)
+    aPre=as>=0?(aPre+String.fromCharCode.apply(null,b.subarray(as,Math.min(n,as+4096)))).slice(0,4096):'';
+    uPre=us>=0?(uPre+u16.decode(b.subarray(us,Math.min(n,us+8192)))).slice(0,4096):'';
+  };
+  return {strs,feed,done:()=>{if(aPre.length>=6)strs.push([aAt,aPre]);if(uPre.length>=6)strs.push([uAt,uPre+'  (UTF-16)']);return strs.sort((x,y)=>x[0]-y[0])}};
+}
+function binaryD(head,size,strs,fname,capped){
+  const hs=String.fromCharCode(...head.slice(0,24));
+  const hit=MAGIC.find(([m])=>hs.startsWith(m)||(m==='\x03\x00\x00EXPORT:'&&hs.includes('EXPORT:')));
+  const root=item('Root','(file)','',null,0,0);root.noLines=true;
+  const info=item('Info','About this file','File details',root);info.noLines=true;
+  info.attrs.push(['What it is',hit?hit[1]:'Unrecognized binary (non-text) file',-1],
+    ['What to do',hit?hit[2]:'This file is not plain text, so it can\'t be read as structured data. Readable text pulled out of it is shown below and is searchable.',-1],
+    ['File name',fname,-1],['Size',size.toLocaleString()+' bytes',-1],
+    ['First bytes (hex)',[...head.slice(0,16)].map(x=>x.toString(16).padStart(2,'0')).join(' '),-1]);
+  if(capped)info.attrs.push(['Note','This file has a lot of readable text; the first 80,000 pieces are shown.',-1]);
+  for(let i=0;i<strs.length;i+=500){
+    const o=item('Strings',`Readable text ${i+1}–${Math.min(i+500,strs.length)}`,'Readable text',root);o.noLines=true;
+    o.text=strs.slice(i,i+500).map(([a,t])=>'0x'+a.toString(16).padStart(8,'0')+'  '+t);
+  }
+  const D=finish(root,[]);D.format=hit?hit[1]:'Unrecognized binary file';return D;
+}
+function parseBinary(b,fname){const sc=strScanner();sc.feed(b,0);const strs=sc.done();return binaryD(b,b.length,strs,fname,strs.length>=80000)}
+
+// Picks a reader. Continuum dumps go through parseDump exactly as before.
+function readAny(buf,text,fname){
+  const b=new Uint8Array(buf);
+  if(isBinary(b))return parseBinary(b,fname);
+  const lines=text.split(/\r\n|\r|\n/),t=text.replace(/^﻿/,'').trimStart();
+  const blocks=parseDump(text);
+  if(blocks.all.some(o=>o!==blocks.root&&!o.merged)){blocks.format=blocks.endTok.includes('object')?'Andover Continuum dump':'Block-structured text (Begin/End)';return blocks}
+  if(/^[\[{]/.test(t)){try{const D=parseJSON(t,lines);D.format='JSON';return D}catch(e){}}
+  if(t.startsWith('<')){try{const D=parseXML(t,lines);D.format='XML';return D}catch(e){}}
+  const secs=lines.filter(l=>/^\s*\[[^\]]+\]\s*$/.test(l)).length,eqs=lines.filter(l=>/^\s*[^=;#\[]+=/.test(l)).length;
+  if(secs>=1&&eqs>=secs){const D=parseINI(lines);D.format='Settings file (INI style)';return D}
+  const d=csvDelim(lines);
+  if(d){const D=parseCSV(text,lines,d,fname);D.format={',':'CSV (comma-separated)','\t':'Tab-separated table',';':'Semicolon-separated table','|':'Pipe-separated table'}[d];return D}
+  const D=parseText(lines);D.format='Plain text';return D;
+}
+if(typeof module!=='undefined'){module.exports={parseDump,attr};return}
+
+/* ================= UI ================= */
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let D=null,cur=null,hist=[],openSet=new Set();
+const view=$('#view'),tree=$('#tree');
+
+/* ---------- hide/show the side list; remembered in this browser when allowed ---------- */
+function setSide(show){$('#app').classList.toggle('noside',!show);const b=$('#side');b.setAttribute('aria-expanded',show);b.querySelector('span').textContent=show?'Hide list':'Show list';
+  try{localStorage.setItem('dfv-side',show?'1':'0')}catch(e){};if(show&&D)markTree()}
+$('#side').onclick=()=>setSide($('#app').classList.contains('noside'));
+try{if(localStorage.getItem('dfv-side')==='0')setSide(false)}catch(e){}
+
+/* ---------- clear (×) buttons and Escape for the text boxes ---------- */
+function clearBox(id){const i=document.getElementById(id);if(!i||!i.value)return;i.value='';i.dispatchEvent(new Event('input',{bubbles:true}));i.focus();
+  if(id==='q'&&cur?.v==='search')$('#back').click()} // clearing the search box leaves the results page
+document.addEventListener('click',e=>{const x=e.target.closest('.clr .x');if(x)clearBox(x.dataset.clear)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&e.target.closest?.('.clr')&&e.target.value){e.preventDefault();clearBox(e.target.id)}});
+
+/* ---------- text size (for hard-of-sight users); remembered in this browser when allowed ---------- */
+const SIZES=[[1,'Normal'],[1.15,'Large'],[1.3,'Larger'],[1.5,'Largest']];
+let sizeIx=0;try{sizeIx=Math.max(0,Math.min(SIZES.length-1,parseInt(localStorage.getItem('dfv-size'))||0))}catch(e){}
+function applySize(){document.documentElement.style.setProperty('--scale',SIZES[sizeIx][0]);$('#tsize').textContent='Text size: '+SIZES[sizeIx][1]}
+$('#tsize').onclick=()=>{sizeIx=(sizeIx+1)%SIZES.length;applySize();try{localStorage.setItem('dfv-size',sizeIx)}catch(e){}};
+applySize();
+
+function toast(msg){const t=$('#toast');t.textContent=msg;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),1800)}
+
+function decode(buf){
+  const b=new Uint8Array(buf);
+  if(b[0]===0xFF&&b[1]===0xFE)return new TextDecoder('utf-16le').decode(buf);
+  if(b[0]===0xFE&&b[1]===0xFF)return new TextDecoder('utf-16be').decode(buf);
+  if(looksUTF16(b))return new TextDecoder('utf-16le').decode(buf); // UTF-16 without BOM
+  try{return new TextDecoder('utf-8',{fatal:true}).decode(buf)}catch(e){return new TextDecoder('windows-1252').decode(buf)}
+}
+let loadSeq=0;
+// How big a TEXT file can this browser handle? Asked of the browser where it will say, otherwise a cautious guess.
+// Text files take several times their size in memory once read; binary files are read in chunks and have no limit.
+function textLimit(){
+  let heap=0,ram=0;
+  try{heap=performance.memory?.jsHeapSizeLimit||0}catch(e){}       // Chrome/Edge: memory this page may use
+  try{ram=(navigator.deviceMemory||0)*1073741824}catch(e){}           // Chrome/Edge: computer RAM (rounded, max 8 GB)
+  const budget=heap||ram/2||2147483648;                               // Firefox/Safari don't say: assume 2 GB
+  const mb=Math.floor(budget/12/1048576);                             // ~12x size in memory once parsed
+  return {mb:Math.max(50,Math.min(500,mb)),src:heap?'reported by this browser':ram?'estimated from this computer\'s memory':'a safe default (this browser doesn\'t report its limits)'};
+}
+const LIMIT=textLimit();
+// Test hooks only: a test can set window.__testWarnMB / __testLimitMB before the page loads. Real users never set these.
+const testNum=v=>{const n=Number(v);return Number.isFinite(n)&&n>0?n:0};
+if(testNum(window.__testLimitMB))LIMIT.mb=testNum(window.__testLimitMB);
+const WARN_MB=testNum(window.__testWarnMB)||Math.max(20,Math.round(LIMIT.mb*0.4)); // above this, the browser may struggle
+// Asks before opening a risky text file. Resolves true (open) or false (cancel).
+function askLarge(file){
+  return new Promise(res=>{
+    const m=$('#modal'),mb=(file.size/1048576).toFixed(0);
+    $('#mBd').innerHTML=`<p><b>${esc(file.name)}</b> is ${mb} MB of text.</p>
+      <p>Files this size can take a while to open, and on some computers the browser may close this tab without warning.</p>
+      <p class="note">This browser can handle text files up to about ${LIMIT.mb} MB. Close other tabs first for the best chance.</p>`;
+    m.hidden=false;$('#mCancel').focus();
+    const done=v=>{m.hidden=true;document.removeEventListener('keydown',key,true);$('#mOpen').onclick=$('#mCancel').onclick=m.onclick=null;res(v)};
+    const key=e=>{if(e.key==='Escape'){e.preventDefault();done(false)}};
+    document.addEventListener('keydown',key,true);
+    $('#mOpen').onclick=()=>done(true);$('#mCancel').onclick=()=>done(false);
+    m.onclick=e=>{if(e.target===m)done(false)};
+  });
+}
+function busy(msg){view.innerHTML=`<div class="drop"><h2>${esc(msg)}</h2><p class="note" id="prog"></p></div>`}
+async function scanBinaryFile(file,my){
+  const CH=8*1048576,sc=strScanner();let head=null;
+  for(let off=0;off<file.size;off+=CH){
+    if(my!==loadSeq)return null;                                       // a newer file was opened: stop
+    const b=new Uint8Array(await file.slice(off,off+CH).arrayBuffer());
+    if(!head)head=b.slice(0,64);
+    sc.feed(b,off);
+    const p=$('#prog');if(p)p.textContent=`Scanning… ${(Math.min(off+CH,file.size)/1048576).toFixed(0)} of ${(file.size/1048576).toFixed(0)} MB`;
+    if(sc.strs.length>=80000)break;
+  }
+  const strs=sc.done();return binaryD(head||new Uint8Array(),file.size,strs,file.name,strs.length>=80000);
+}
+/* ---------- images ---------- */
+function imageType(b,isBin){
+  const sig=(...x)=>x.every((v,i)=>v===null||b[i]===v);
+  if(sig(0x89,0x50,0x4E,0x47))return ['image/png','PNG image'];
+  if(sig(0xFF,0xD8,0xFF))return ['image/jpeg','JPEG image (photo)'];
+  if(sig(0x47,0x49,0x46,0x38))return ['image/gif','GIF image'];
+  if(sig(0x52,0x49,0x46,0x46,null,null,null,null,0x57,0x45,0x42,0x50))return ['image/webp','WebP image'];
+  if(isBin&&sig(0x42,0x4D))return ['image/bmp','Bitmap (BMP) image'];
+  if(isBin&&sig(0,0,1,0))return ['image/x-icon','Icon (ICO) image'];
+  return null;
+}
+async function readImage(file,[mime,label]){
+  const url=URL.createObjectURL(new Blob([file],{type:mime}));
+  const img=new Image();img.src=url;let ok=true;
+  try{await img.decode()}catch(e){ok=false}
+  const root=item('Root','(file)','',null,0,0);root.noLines=true;
+  const o=item('Image','About this image','Image',root);o.noLines=true;o.isImage=true;
+  o.attrs.push(['Image type',label,-1]);
+  if(ok)o.attrs.push(['Width × height',`${img.naturalWidth} × ${img.naturalHeight} pixels`,-1],['Megapixels',(img.naturalWidth*img.naturalHeight/1e6).toFixed(2),-1]);
+  else o.attrs.push(['Note','This browser could not display this image (it may be damaged or too large).',-1]);
+  o.attrs.push(['File name',file.name,-1],['Size',file.size.toLocaleString()+' bytes',-1]);
+  const D=finish(root,[]);D.format=label;D.image=ok?url:null;if(!ok)URL.revokeObjectURL(url);return D;
+}
+const imgHTML=()=>D.image?`<figure class="imgv" title="Click to switch between fit-to-screen and actual size"><img src="${esc(D.image)}" alt="Preview of ${esc(D.file)}"></figure>`:'';
+view.addEventListener('click',e=>{const f=e.target.closest('.imgv');if(f)f.classList.toggle('full')});
+
+/* ---------- PDF (pages as pictures + their text), using the PDF.js library ---------- */
+// Loaded only when a PDF is opened: first from the viewer's own files (no outside request), else from cdnjs (offline copy).
+const PDFJS_CDN='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/6.4.299/';
+let pdfLib=null;
+async function getPdfJs(){
+  if(pdfLib)return pdfLib;
+  for(const [lib,wk] of [['pdf.min.js','pdf.worker.min.js'],[PDFJS_CDN+'pdf.min.mjs',PDFJS_CDN+'pdf.worker.min.mjs']]){
+    try{const m=await import(new URL(lib,document.baseURI).href);m.GlobalWorkerOptions.workerSrc=new URL(wk,document.baseURI).href;return pdfLib=m}catch(e){}
+  }
+  return null;
+}
+function pdfLines(tc){ // turn positioned text pieces back into lines
+  const out=[];let cur='',y=null;
+  for(const it of tc.items){
+    if(typeof it.str!=='string')continue;
+    const iy=Math.round(it.transform[5]);
+    if(y!==null&&Math.abs(iy-y)>2&&cur.trim()){out.push(cur);cur=''}
+    cur+=it.str;y=iy;
+    if(it.hasEOL){if(cur.trim())out.push(cur);cur='';y=null}
+  }
+  if(cur.trim())out.push(cur);
+  return out;
+}
+async function readPdf(file,my){
+  const lib=await getPdfJs();if(!lib||my!==loadSeq)return null;
+  const data=new Uint8Array(await file.arrayBuffer());
+  let doc;
+  const task=lib.getDocument({data,isEvalSupported:false,enableXfa:false,useSystemFonts:true,verbosity:0}); // strictest settings; PDF scripts never run
+  let locked=false;task.onPassword=()=>{locked=true;task.destroy()}; // a locked PDF would otherwise wait forever for a password
+  let timer;
+  try{doc=await Promise.race([task.promise,new Promise((_,no)=>{timer=setTimeout(()=>{task.destroy();no(new Error('it took too long to open'))},60000)})])}
+  catch(e){if(locked||e?.name==='PasswordException')return {password:true};throw e}
+  finally{clearTimeout(timer)} // stop the time limit once the PDF has opened
+  if(my!==loadSeq){task.destroy();return null}
+  const meta=await doc.getMetadata().catch(()=>null),info=meta?.info||{};
+  const root=item('Root','(file)','',null,0,0);root.noLines=true;
+  const about=item('Info','About this document','Document details',root);about.noLines=true;
+  const pd=s=>{const m=/D:(\d{4})(\d{2})?(\d{2})?(\d{2})?(\d{2})?/.exec(s||'');return m?`${m[1]}-${m[2]||'01'}-${m[3]||'01'}${m[4]?' '+m[4]+':'+(m[5]||'00'):''}`:''};
+  about.attrs.push(['Pages',String(doc.numPages),-1]);
+  for(const [k,v] of [['Title',info.Title],['Author',info.Author],['Subject',info.Subject],['Made with',info.Creator],['Converted by',info.Producer],['Created',pd(info.CreationDate)],['Last changed',pd(info.ModDate)],['PDF version',info.PDFFormatVersion]])
+    if(v)about.attrs.push([k,short(String(v)),-1]);
+  about.attrs.push(['File name',file.name,-1],['Size',file.size.toLocaleString()+' bytes',-1]);
+  const N=doc.numPages,TEXTMAX=3000; // text is pulled from up to 3,000 pages; every page can still be viewed
+  for(let p=1;p<=N;p++){
+    if(my!==loadSeq){task.destroy();return null}
+    const o=item('Page','Page '+p,'Page',root);o.noLines=true;o.pdfPage=p;
+    if(p<=TEXTMAX){try{const pg=await doc.getPage(p);o.text=pdfLines(await pg.getTextContent());const vp=pg.getViewport({scale:1});
+      o.attrs.push(['Page size',`${(vp.width/72).toFixed(1)} × ${(vp.height/72).toFixed(1)} inches`,-1],['Words',String(o.text.join(' ').split(/\s+/).filter(Boolean).length),-1]);
+      if(!o.text.length)o.attrs.push(['Note','No selectable text on this page (it may be a picture or a scan).',-1]);pg.cleanup()}catch(e){o.attrs.push(['Note','Could not read this page\'s text.',-1])}}
+    if(p%20===0){const pr=$('#prog');if(pr)pr.textContent=`Reading page ${p} of ${N}…`}
+  }
+  if(N>TEXTMAX)about.attrs.push(['Note',`Text was read from the first ${TEXTMAX.toLocaleString()} pages; all ${N.toLocaleString()} pages can be viewed.`,-1]);
+  const D=finish(root,[]);D.pdf=doc;D.pdfTask=task;D.format=`PDF document (${N} page${N===1?'':'s'})`;return D;
+}
+// One page drawn onto a canvas, sized to the space available (sharp on high-density screens)
+let pdfTask=null;
+async function drawPdfPage(box,n,zoom){
+  if(!D?.pdf)return;
+  const doc=D.pdf,cv=box.querySelector('canvas');
+  try{
+    if(pdfTask){pdfTask.cancel();pdfTask=null}
+    const pg=await doc.getPage(n);if(D?.pdf!==doc)return;
+    // fit the whole page in the visible area (width AND height), so it never scrolls unless the user zooms in
+    const base=pg.getViewport({scale:1}),pad=26,bar=box.previousElementSibling?.offsetHeight||0;
+    const availW=Math.max(160,box.clientWidth-pad),availH=Math.max(160,view.clientHeight-bar-pad-40,innerHeight*0.6); // phones: the main pane is short, so allow most of the screen
+    const fit=Math.min(availW/base.width,availH/base.height);
+    const vp=pg.getViewport({scale:fit*(zoom||1)}),dpr=Math.min(window.devicePixelRatio||1,2);
+    cv.width=Math.floor(vp.width*dpr);cv.height=Math.floor(vp.height*dpr);cv.style.width=Math.floor(vp.width)+'px';cv.style.height=Math.floor(vp.height)+'px';
+    pdfTask=pg.render({canvasContext:cv.getContext('2d'),viewport:vp,transform:dpr!==1?[dpr,0,0,dpr,0,0]:null});
+    await pdfTask.promise;pdfTask=null;
+  }catch(e){if(e?.name!=='RenderingCancelledException'){const n2=box.querySelector('.note');if(n2)n2.textContent='This page could not be drawn.'}}
+}
+const pdfState={page:1,zoom:1};
+// redraw the page to the new size when the window or panel is resized (only when not zoomed in)
+let pdfRT;const pdfRO=new ResizeObserver(()=>{clearTimeout(pdfRT);pdfRT=setTimeout(()=>{const b=view.querySelector('.pdfpg');if(b&&D?.pdf&&pdfState.zoom===1)drawPdfPage(b,pdfState.page,1)},150)});pdfRO.observe(view);
+function pdfViewerHTML(){
+  const N=D.pdf.numPages;
+  return `<div class="pdfv"><div class="bar">${N>1?`<button class="btn" data-pdf="prev" ${pdfState.page<=1?'disabled':''}>‹ Previous page</button>
+  <span>Page <input type="number" id="pdfn" min="1" max="${N}" value="${pdfState.page}" aria-label="Page number"> of ${N}</span>
+  <button class="btn" data-pdf="next" ${pdfState.page>=N?'disabled':''}>Next page ›</button>`:''}
+  <button class="btn" data-pdf="zoom">${pdfState.zoom>1?'Fit to screen':'Zoom in'}</button>
+  <a class="l" data-o="${D.all.find(o=>o.pdfPage===pdfState.page)?.id??''}">${N>1?'This page\'s text':'Text on this page'}</a></div>
+  <div class="pdfpg${pdfState.zoom>1?' zoomed':''}"><canvas aria-label="Page ${pdfState.page} of the PDF"></canvas><p class="note"></p></div></div>`;
+}
+function wirePdf(){
+  const v=view.querySelector('.pdfv');if(!v)return;
+  drawPdfPage(v.querySelector('.pdfpg'),pdfState.page,pdfState.zoom);
+  const n=v.querySelector('#pdfn');
+  if(n)n.onchange=()=>{const x=Math.max(1,Math.min(D.pdf.numPages,parseInt(n.value)||1));pdfState.page=x;rerenderPdf()};
+}
+function rerenderPdf(){const v=view.querySelector('.pdfv');if(!v)return;const t=document.createElement('div');t.innerHTML=pdfViewerHTML();v.replaceWith(t.firstElementChild);wirePdf()}
+view.addEventListener('click',e=>{const b=e.target.closest('[data-pdf]');if(!b||!D?.pdf)return;
+  const a=b.dataset.pdf,N=D.pdf.numPages;
+  if(a==='prev'&&pdfState.page>1)pdfState.page--;else if(a==='next'&&pdfState.page<N)pdfState.page++;else if(a==='zoom')pdfState.zoom=pdfState.zoom>1?1:2;
+  rerenderPdf()});
+
+/* ---------- View source / View parsed: long text split into pages at natural break points ---------- */
+const PAGE_LINES=1200,PAGE_CHARS=150000,LONG_STEP=100000,HEX_ROWS=2048;
+// Ends each page near the target, but backs up (at most a third of a page) to the best place to break:
+// a blank line first, otherwise just before the least-indented line, never just before a closing line (EndObject, }, </tag>),
+// so a block, function or object isn't cut in the middle when that can be avoided.
+function paginate(lines){
+  const starts=[0];let i=0;const closing=/^\s*(End\w*\b|[}\])]|<\/)/;
+  const ind=l=>l.trim()===''?-1:l.length-l.trimStart().length;
+  while(i<lines.length){
+    let j=i,c=0;while(j<lines.length&&j-i<PAGE_LINES&&c<PAGE_CHARS){c+=lines[j].length+1;j++}
+    if(j>=lines.length)break;
+    const lo=i+Math.max(1,Math.floor((j-i)*0.67));let best=j,bs=Infinity;
+    for(let k=j;k>lo;k--){const L=lines[k];if(closing.test(L))continue;const s=ind(L);if(s<bs){bs=s;best=k;if(s<0)break}}
+    if(bs<0&&best+1<lines.length)best++; // a blank line ends this page, so the next page opens on the new block itself
+    starts.push(best);i=best;
+  }
+  return starts;
+}
+const isTextFile=()=>D.lines.length>0;
+// Source mode: the file as written, shown below File information. Page controls only appear when there is more than one page.
+function renderSource(box){
+  const hex=!isTextFile(),lines=D.lines;
+  const pages=hex?Math.max(1,Math.ceil(D.size/(HEX_ROWS*16))):(D._sp??=paginate(lines)).length;
+  const p=cur.page=Math.max(1,Math.min(pages,cur.page||1));
+  const nav=pos=>pages<2?(pos==='top'?'<div class="bar"><button class="btn" id="cp">Copy</button></div>':'')
+    :`<div class="bar pnav"><button class="btn" data-pg="${p-1}" ${p<=1?'disabled':''}>‹ Previous page</button>
+    <span>Page <input type="number" class="pgn" min="1" max="${pages}" value="${p}" aria-label="Page number"> of ${pages.toLocaleString()}</span>
+    <button class="btn" data-pg="${p+1}" ${p>=pages?'disabled':''}>Next page ›</button>${pos==='top'?'<button class="btn" id="cp">Copy this page</button>':''}</div>`;
+  const about=hex?'This file isn\'t plain text, so it\'s shown as bytes: position, the bytes in hexadecimal, then any readable characters.'
+    :'The file exactly as written.'+(pages>1?' Pages end at natural break points where possible.':'');
+  box.innerHTML=`<p class="note">${esc(about)}</p>${nav('top')}<div id="srcbody"><p class="note">Loading…</p></div>${nav('bottom')}`;
+  const body=box.querySelector('#srcbody');let copyText='';
+  if(hex){
+    const off=(p-1)*HEX_ROWS*16;
+    D.fileObj.slice(off,off+HEX_ROWS*16).arrayBuffer().then(buf=>{
+      if(!cur.src||cur.page!==p||!body.isConnected)return;const b=new Uint8Array(buf),rows=[];
+      for(let r=0;r<b.length;r+=16){const s=b.subarray(r,r+16);
+        rows.push((off+r).toString(16).padStart(8,'0')+'  '+[...s].map(x=>x.toString(16).padStart(2,'0')).join(' ').padEnd(47)+'  '+[...s].map(x=>x>31&&x<127?String.fromCharCode(x):'.').join(''))}
+      copyText=rows.join('\n');body.innerHTML=`${pages>1?`<p class="note">Bytes ${off.toLocaleString()}–${(off+b.length-1).toLocaleString()} of ${D.size.toLocaleString()}</p>`:''}<pre class="mono">${esc(copyText)}</pre>`;
+    });
+  }else{
+    const starts=D._sp,a=starts[p-1],z=(starts[p]??lines.length)-1;
+    if(z===a&&lines[a].length>LONG_STEP){ // one enormous unbroken line: show it in pieces with "Show more"
+      const L=lines[a],shown=Math.min(L.length,cur.more||LONG_STEP);copyText=L.slice(0,shown);
+      body.innerHTML=`<p class="note">Line ${(a+1).toLocaleString()} is one unbroken run of ${L.length.toLocaleString()} characters.</p><pre class="mono wrap">${esc(copyText)}</pre>
+        ${shown<L.length?`<div class="bar"><button class="btn" id="more">Show more (${shown.toLocaleString()} of ${L.length.toLocaleString()} characters shown)</button></div>`:''}`;
+      const m=body.querySelector('#more');if(m)m.onclick=()=>{cur.more=shown+LONG_STEP;const y=view.scrollTop;renderSource(box);view.scrollTop=y};
+    }else{
+      const seg=lines.slice(a,z+1);copyText=seg.join('\n');
+      body.innerHTML=`${pages>1?`<p class="note">Lines ${(a+1).toLocaleString()}–${(z+1).toLocaleString()} of ${lines.length.toLocaleString()}</p>`:''}<pre class="mono">${seg.map((l,i)=>`<span class="ln">${a+i+1}</span>${esc(l.length>20000?l.slice(0,20000)+' … (line continues; '+(l.length-20000).toLocaleString()+' more characters)':l)}`).join('\n')}</pre>`;
+    }
+  }
+  box.querySelectorAll('[data-pg]').forEach(b=>b.onclick=()=>{cur.page=+b.dataset.pg;cur.more=0;renderSource(box);box.scrollIntoView({block:'start'})});
+  box.querySelectorAll('.pgn').forEach(n=>n.onchange=()=>{cur.page=parseInt(n.value)||1;cur.more=0;renderSource(box)});
+  const cp=box.querySelector('#cp');if(cp)cp.onclick=()=>navigator.clipboard.writeText(copyText).then(()=>toast('Copied'),()=>toast('Copy blocked by browser'));
+}
+// Parsed / Source switch in the File information header (stays on Home; no new history step)
+view.addEventListener('click',e=>{const b=e.target.closest('[data-mode]');if(!b||!D||cur.v!=='home')return;
+  const src=b.dataset.mode==='source';if(!!cur.src===src)return;cur.src=src;cur.page=1;cur.more=0;render()});
+
+// Lines that sit outside every section (file headers, notes, stray lines) gathered into one "Sectionless" item with
+// their real line numbers. Worked out afterwards from the top-level sections' line ranges, so no reader is changed.
+function addSectionless(D){
+  const r=D.root;if(r.noLines||!D.lines.length||r.children.some(c=>c.kind==='Row'))return; // tables: the header row isn't stray
+  const covered=new Uint8Array(D.lines.length);
+  for(const c of r.children)if(c.kind!=='Sectionless')for(let i=c.start;i<=c.end&&i<D.lines.length;i++)covered[i]=1;
+  const nos=[];for(let i=0;i<D.lines.length;i++)if(!covered[i]&&D.lines[i].trim())nos.push(i);
+  if(!nos.length)return;
+  const o={id:D.all.length,kind:'Sectionless',name:'Sectionless lines',type:'Sectionless',attrs:[],text:nos.map(i=>D.lines[i]),textStart:nos[0],
+    lineNos:nos,children:[],start:nos[0],end:nos[nos.length-1],parent:r,begin:false};
+  o.attrs.push(['Lines',nos.length.toLocaleString(),-1],['What these are','Lines that are in the file but not inside any section, such as a header, notes or stray lines.',-1]);
+  // explain every jump in the line numbers: blank lines, or which section the lines belong to
+  const secs=r.children.filter(c=>c.kind!=='Sectionless'),gaps=new Map();let sp=0;
+  const note=(a,b)=>{ // lines a..b (0-based) that are not shown
+    let blank=0;for(let i=a;i<=b;i++)if(!D.lines[i].trim())blank++;
+    const n=b-a+1,span=n===1?`line ${(a+1).toLocaleString()}`:`lines ${(a+1).toLocaleString()}–${(b+1).toLocaleString()}`;
+    if(blank===n)return {text:`${span}: blank`};
+    while(sp<secs.length&&secs[sp].end<a)sp++;
+    const inside=[];for(let k=sp;k<secs.length&&secs[k].start<=b&&inside.length<4;k++)inside.push(secs[k]);
+    let more=0;for(let k=sp+inside.length;k<secs.length&&secs[k].start<=b;k++)more++;
+    return {text:`${span}: inside `,secs:inside,more,tail:blank?` (plus ${blank} blank line${blank===1?'':'s'})`:''};
+  };
+  if(nos[0]>0)gaps.set(-1,note(0,nos[0]-1));
+  for(let k=1;k<nos.length;k++)if(nos[k]!==nos[k-1]+1)gaps.set(k,note(nos[k-1]+1,nos[k]-1));
+  const last=D.lines.length-1-(D.lines[D.lines.length-1]===''?1:0); // the file's final line break isn't a real line
+  if(nos[nos.length-1]<last)gaps.set(nos.length,note(nos[nos.length-1]+1,last));
+  o.gaps=gaps;
+  const gapText=g=>'        ⋯ '+g.text+(g.secs?g.secs.map(x=>x.name).join(', ')+(g.more?` and ${g.more.toLocaleString()} more section${g.more===1?'':'s'}`:'')+(g.tail||''):'');
+  o.src=()=>{const out=[];if(gaps.has(-1))out.push(gapText(gaps.get(-1)));
+    nos.forEach((i,k)=>{if(k&&gaps.has(k))out.push(gapText(gaps.get(k)));out.push(String(i+1).padStart(7)+'  '+D.lines[i])});
+    if(gaps.has(nos.length))out.push(gapText(gaps.get(nos.length)));return out.join('\n')};
+  r.children.unshift(o);D.all.push(o);r.attrs=[];r.text=[];
+  (D.byType.get('Sectionless')||D.byType.set('Sectionless',[]).get('Sectionless')).push(o);
+  const nm=o.name.toLowerCase();(D.byName.get(nm)||D.byName.set(nm,[]).get(nm)).push(o);
+}
+async function load(file){
+  const my=++loadSeq; // Safety: if another file is opened before this one finishes, this one is dropped
+  const t0=performance.now();let nd;
+  try{
+    const head=new Uint8Array(await file.slice(0,65536).arrayBuffer());
+    if(my!==loadSeq)return;
+    const bin=isBinary(head),it=imageType(head,bin);
+    if(it){nd=await readImage(file,it);if(my!==loadSeq){if(nd.image)URL.revokeObjectURL(nd.image);return}}
+    else if(bin&&head[0]===0x25&&head[1]===0x50&&head[2]===0x44&&head[3]===0x46&&file.size<=LIMIT.mb*1048576){ // %PDF
+      busy('Opening '+file.name);let r=null,why='';
+      try{r=await readPdf(file,my)}catch(e){why='This PDF seems to be damaged: '+e.message}
+      if(my!==loadSeq)return;
+      if(r&&!r.password)nd=r;
+      else{ // fall back to the basic binary view, with the reason
+        if(r?.password)why='This PDF is password-protected, so its pages can\'t be shown.';
+        else if(!why)why='The PDF reader could not be loaded (the offline copy needs an internet connection the first time it opens a PDF).';
+        busy('Reading '+file.name);nd=await scanBinaryFile(file,my);if(!nd)return;
+        nd.all.find(o=>o.kind==='Info')?.attrs.unshift(['Note',why,-1]);
+      }
+    }
+    else if(bin){busy('Reading '+file.name);nd=await scanBinaryFile(file,my);if(!nd)return}
+    else{
+      if(file.size>LIMIT.mb*1048576){toast(`${file.name} is ${(file.size/1048576).toFixed(0)} MB of text. This browser can open text files up to about ${LIMIT.mb} MB. A dump that big is unusual; check it's the right file.`);return}
+      if(file.size>WARN_MB*1048576){if(!(await askLarge(file))||my!==loadSeq){if(my===loadSeq)toast('Cancelled');return}}
+      if(file.size>20*1048576||file.size>WARN_MB*1048576)busy('Opening a large file, this can take a few seconds…');
+      await new Promise(r=>setTimeout(r,30)); // let the message paint
+      const buf=await file.arrayBuffer();if(my!==loadSeq)return;
+      nd=readAny(buf,decode(buf),file.name);addSectionless(nd);
+      // SVG drawings are XML: keep the tree, and also show the picture (shown via <img>, where scripts inside can't run)
+      if(nd.format==='XML'&&nd.root.children[0]?.type==='svg'){nd.format='SVG drawing (XML)';nd.image=URL.createObjectURL(new Blob([buf],{type:'image/svg+xml'}))}
+    }
+  }catch(err){
+    if(my!==loadSeq)return;
+    // Safety net if the estimate was too generous: the browser refuses with a RangeError instead of crashing
+    const deep=/call stack/i.test(err.message),big=!deep&&(err instanceof RangeError||/memory|allocation|string length/i.test(err.message));
+    toast(deep?'This file is nested too deeply to display.':big?'This file is too big for this browser to open.':'Could not read this file: '+err.message);
+    render();return;
+  }
+  if(my!==loadSeq)return;
+  if(D&&D.image&&D.image!==nd.image)URL.revokeObjectURL(D.image); // free the previous picture
+  if(D&&D.pdfTask&&D.pdfTask!==nd.pdfTask)try{D.pdfTask.destroy()}catch(e){} // and the previous PDF
+  pdfState.page=1;pdfState.zoom=1;
+  D=nd;D.file=file.name;D.fileObj=file;D.size=file.size;D.ms=Math.round(performance.now()-t0);
+  $('#q').value='';$('#tf').value='';$('#q').disabled=false;
+  hist=[];cur=null;openSet=new Set([0]); // Safety: fresh history per file, so Back never points into the old file
+  buildTree();go({v:'home'});
+}
+$('#file').onchange=e=>{const f=e.target.files[0];e.target.value='';if(f)load(f)}; // value reset lets the same file be opened again
+document.addEventListener('dragover',e=>{e.preventDefault();$('.drop')?.classList.add('over')});
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('.drop')?.classList.remove('over')});
+document.addEventListener('drop',e=>{e.preventDefault();const f=e.dataTransfer.files[0];if(f)load(f)});
+
+/* ---------- navigation ---------- */
+function go(st,push=true){if(push&&cur)hist.push(cur);cur=st;render()}
+$('#back').onclick=()=>{if(hist.length){cur=hist.pop();render()}else if(cur?.v==='readme'){cur=D?{v:'home'}:null;render()}}; // Read me opened first: Back returns to the start
+$('#home').onclick=()=>{if(!D){cur=null;hist=[];render();return}openSet=new Set();go({v:'home'})};
+$('#readme').onclick=()=>{if(cur?.v!=='readme')go({v:'readme'})};
+function renderReadme(){view.scrollTop=0;view.innerHTML=pathBar([{label:'Read me'}])+'<article class="readme">'+$('#readmeTpl').innerHTML+'</article>'} // Home also closes every branch
+document.addEventListener('keydown',e=>{if(e.altKey&&e.key==='ArrowLeft')$('#back').click();if(e.key==='/'&&document.activeElement.tagName!=='INPUT'){e.preventDefault();$('#q').focus()}});
+let qt;$('#q').oninput=e=>{clearTimeout(qt);qt=setTimeout(()=>{const q=e.target.value.trim();if(q.length>1)go({v:'search',q},cur?.v!=='search');},250)};
+view.addEventListener('click',e=>{
+  if(e.target.id==='rmlink'){go({v:'readme'});return}
+  const a=e.target.closest('[data-o],[data-t],[data-n],[data-home]');if(!a)return;
+  if(a.dataset.home!==undefined){openSet=new Set();go({v:'home'})}
+  else if(a.dataset.o)go({v:'obj',id:+a.dataset.o});
+  else if(a.dataset.t)go({v:'type',t:a.dataset.t});
+  else if(a.dataset.n)go({v:'search',q:a.dataset.n});
+});
+
+function render(){
+  if(cur?.v==='readme'){renderReadme();return}
+  if(!D){view.innerHTML=dropHTML();return}
+  view.scrollTop=0;
+  // Safety: a view that no longer exists in this file falls back to Home instead of a blank page
+  if((cur.v==='obj'&&!D.all[cur.id])||(cur.v==='type'&&!D.byType.has(cur.t)))cur={v:'home'};
+  try{
+    if(cur.v==='home')renderHome();
+    else if(cur.v==='obj')renderObj(D.all[cur.id]);
+    else if(cur.v==='type')renderType(cur.t);
+    else if(cur.v==='search')renderSearch(cur.q);
+  }catch(err){console.error(err);view.innerHTML=`<p class="note warn">Something went wrong showing this page (${esc(err.message)}). Click Home to continue.</p>`}
+  syncTree();
+}
+function dropHTML(){return `<div class="drop"><h2>Drag a file onto this page to open it</h2>
+<p>Or click <b>Open file…</b> at the top right. The file stays on your computer; nothing is uploaded.</p>
+<p class="note">In this browser: text files up to about ${LIMIT.mb} MB (${LIMIT.src}); other files any size.</p>
+<p>Best with Andover Continuum dump files (.dmp). Also opens XML, JSON, CSV and spreadsheet-style text, settings (.ini) files, plain text and images (PNG, JPEG, GIF, WebP, BMP, ICO, SVG). For other files, like Windows crash dumps, it tells you what the file is and shows any readable text inside.</p>
+<p>New here? <a class="l" id="rmlink">Read me</a> explains everything.</p>
+<p><b>Getting around:</b> click items in the list on the left, use the search box, or click any underlined name to jump to it. The "You are here" bar takes you back up.</p></div>`}
+
+/* ---------- link helpers ---------- */
+// Turns a name that matches other items into a link. Never links an item to itself (that click would look dead):
+// one other match goes straight to it, several open a search for the name.
+function linkTo(key,label,self){
+  const t=(D.byName.get(key)||[]).filter(x=>x!==self);
+  if(!t.length)return null;
+  return t.length===1?`<a class="l" data-o="${t[0].id}" title="Go to ${esc(t[0].name)}">${esc(label)}</a>`
+    :`<a class="l" data-n="${esc(key)}" title="${t.length} items use this name: show them all">${esc(label)}</a>`;
+}
+function linkVal(v,self){
+  if(!v)return '';
+  const s=v.replace(/^"|"$/g,'');const low=s.toLowerCase();
+  const whole=linkTo(low,v,self);if(whole)return whole;
+  const seg=low.split(/[\\\/]/).pop();
+  if(seg&&seg!==low){const part=linkTo(seg,v.slice(v.length-seg.length),self);if(part)return esc(v.slice(0,v.length-seg.length))+part}
+  return esc(v);
+}
+function linkText(line,self){
+  return line.split(/([A-Za-z_][\w\.]*)/).map((p,i)=>{
+    if(i%2===0)return esc(p);const l=p.toLowerCase();
+    return l.length>2&&D.byName.has(l)?(linkTo(l,p,self)??esc(p)):esc(p)}).join('');
+}
+const olink=o=>`<a class="l" data-o="${o.id}">${esc(o.name)}</a>`;
+
+/* ---------- views ---------- */
+function renderHome(){
+  const types=[...D.byType.entries()].sort((a,b)=>b[1].length-a[1].length);
+  const max=types[0]?.[1].length||1;
+  const top=D.root.children;
+  view.innerHTML=`${pathBar([])}
+  <div class="finfo"><div class="fh"><span>File information</span><span class="fhb seg" role="group" aria-label="How to show this file"><button data-mode="parsed" class="${cur.src?'':'on'}" aria-pressed="${!cur.src}" title="The normal view: what this viewer understood from the file">Parsed</button><button data-mode="source" class="${cur.src?'on':''}" aria-pressed="${!!cur.src}" title="The file exactly as written">Source</button></span></div><div class="fb">
+  <dl><dt>File name</dt><dd class="mono">${esc(D.file)}</dd>
+  <dt>Size</dt><dd>${(D.size/1024).toFixed(0)} KB${D.lines.length?' · '+D.lines.length.toLocaleString()+' lines':''} · read in ${D.ms} ms</dd>
+  <dt>File type</dt><dd>${esc(D.format||'')}</dd>
+  ${D.endTok.length?`<dt>Block keywords</dt><dd>${D.endTok.map(esc).join(', ')}</dd>`:''}</dl>
+  <div class="stats"><div><b>${D.all.filter(o=>o!==D.root&&!o.merged).length.toLocaleString()}</b><span>items</span></div>
+  <div><b>${types.length}</b><span>types of item</span></div>
+  ${D.lines.length?`<div><b>${D.lines.length.toLocaleString()}</b><span>lines</span></div>`:''}
+  <div><b>${D.all.filter(o=>o.text.length).length}</b><span>items with text or code</span></div></div></div></div>
+  <div id="below"></div>`;
+  const below=$('#below');
+  if(cur.src){renderSource(below);return}
+  below.innerHTML=`${imgHTML()}${D.pdf?pdfViewerHTML():''}
+  <h3>Types of item in this file</h3><p class="note">Click a type to see every item of that type in one sortable table.</p>
+  <div class="scroll"><table><thead><tr><th>Type</th><th class="num">Count</th><th style="width:40%"></th></tr></thead><tbody>
+  ${types.map(([t,l])=>`<tr><td><a class="l" data-t="${esc(t)}">${esc(t)}</a></td><td class="num">${l.length}</td><td><div class="meter" style="width:${(l.length/max*100).toFixed(1)}%"></div></td></tr>`).join('')}
+  </tbody></table></div>
+  <h3>Top level of the file (${top.length})</h3>
+  <div class="scroll"><table><tbody>${top.slice(0,500).map(o=>`<tr><td>${olink(o)}</td><td class="k">${esc(o.type||o.kind)}</td><td class="k">${o.children.length?o.children.length+' children':''}</td></tr>`).join('')}</tbody></table></div>
+  ${top.length>500?'<p class="note">Showing first 500. Use the tree or search for the rest.</p>':''}
+  ${D.root.children[0]?.kind==='Sectionless'?`<p class="note">${D.root.children[0].lineNos.length.toLocaleString()} lines aren't inside any section. They're collected under <a class="l" data-o="${D.root.children[0].id}">Sectionless lines</a>.</p>`:''}`;
+  wirePdf();
+}
+
+// Path bar: every level is a button that jumps back up to it; the last item is where you are now
+function pathBar(items){
+  const home=items.length?`<button data-home title="Back to the start page">⌂ Home</button>`:`<span class="cur">⌂ Home</span>`;
+  return `<nav class="crumbs" aria-label="Current path"><span class="lbl">You are here:</span>${home}${items.map((it,i)=>'<span class="sep">›</span>'+(it.gap?`<span class="lbl" title="${it.gap.toLocaleString()} levels not shown">… ${it.gap.toLocaleString()} levels …</span>`:i===items.length-1?`<span class="cur">${esc(it.label)}</span>`:`<button ${it.attr} title="Go up to ${esc(it.label)}">${esc(it.label)}</button>`)).join('')}</nav>`}
+function crumbs(o){const p=[];let x=o;while(x&&x!==D.root){p.unshift(x);x=x.parent}
+  const items=p.map(x=>({label:x.name,attr:`data-o="${x.id}"`}));
+  // very deep items: show the first two levels, a marker for the hidden middle, and the last three
+  if(items.length>6)items.splice(2,items.length-5,{label:'…',gap:items.length-5});
+  return pathBar(items)}
+
+function renderObj(o,tab){
+  tab=tab||cur.tab||'attrs';
+  const tabs=[['attrs',`Details (${o.attrs.length})`]];
+  if(o.text.length)tabs.push(['text',`Text / code (${o.text.length} lines)`]);
+  if(o.children.length)tabs.push(['kids',`Contains (${o.children.length})`]);
+  tabs.push(['refs','Mentioned by']);
+  if(o.src||!o.noLines)tabs.push(['raw','Original text']);
+  const rawTxt=()=>o.src?(()=>{const x=o.src();return x.length>200000?x.slice(0,200000)+'\n… (cut off; too long to show)':x})():D.lines.slice(o.start,o.end+1).join('\n');
+  const t=tabs.find(x=>x[0]===tab)?tab:'attrs';
+  let body='';
+  if(t==='attrs')body=o.attrs.length?`<div class="scroll"><table><tbody>${o.attrs.map(([k,v])=>`<tr><td class="k">${esc(k)}</td><td class="v">${linkVal(v,o)}</td></tr>`).join('')}</tbody></table></div>`:'<p class="note">No details listed for this item. Check the other tabs.</p>';
+  const gapRow=g=>`<span class="gap">⋯ ${esc(g.text)}${g.secs?g.secs.map(x=>`<a class="l" data-o="${x.id}">${esc(x.name)}</a>`).join(', ')+(g.more?` and ${g.more.toLocaleString()} more section${g.more===1?'':'s'}`:'')+esc(g.tail||''):''}</span>`;
+  if(t==='text')body=`<div class="bar"><button class="btn" id="cp">Copy text</button></div><pre class="mono">${o.gaps?.has(-1)?gapRow(o.gaps.get(-1)):''}${o.text.map((l,i)=>(i&&o.gaps?.has(i)?gapRow(o.gaps.get(i)):'')+`${o.lineNos?`<span class="ln">${o.lineNos[i]+1}</span>`:o.textStart>=0&&!o.noLines?`<span class="ln">${o.textStart+i+1}</span>`:''}${linkText(l,o)}`).join('\n')}${o.gaps?.has(o.text.length)?gapRow(o.gaps.get(o.text.length)):''}</pre>`;
+  if(t==='kids')body=kidsTable(o.children);
+  if(t==='refs')body=refsHTML(o);
+  if(t==='raw')body=o.src?`<div class="bar"><span class="note">Exactly as written in the file</span><button class="btn" id="cp">Copy</button></div><pre class="mono">${esc(rawTxt())}</pre>`
+    :`<div class="bar"><span class="note">Lines ${o.start+1}–${o.end+1}, exactly as written in the file</span><button class="btn" id="cp">Copy</button></div><pre class="mono">${D.lines.slice(o.start,o.end+1).map((l,i)=>`<span class="ln">${o.start+i+1}</span>${esc(l)}`).join('\n')}</pre>`;
+  if(o.pdfPage)pdfState.page=o.pdfPage;
+  view.innerHTML=`${crumbs(o)}${o.isImage?imgHTML():''}${o.pdfPage&&D.pdf?pdfViewerHTML():''}<h2 class="t">${esc(o.name)}</h2>
+  <p class="sub">${o.type?`<a class="l" data-t="${esc(o.type)}">${esc(o.type)}</a> · `:''}${o.noLines?esc(o.kind):esc(o.kind)+' · line '+(o.start+1)}</p>
+  <div class="tabs">${tabs.map(([k,l])=>`<button data-tab="${k}" class="${k===t?'on':''}">${l}</button>`).join('')}</div>${body}`;
+  view.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{cur.tab=b.dataset.tab;render()}); // render() has the error safety net
+  wirePdf();
+  const cp=$('#cp');if(cp)cp.onclick=()=>{const txt=t==='text'?o.text.join('\n'):rawTxt();navigator.clipboard.writeText(txt).then(()=>toast('Copied'),()=>toast('Copy blocked by browser'))};
+}
+function kidsTable(list){
+  return `<div class="scroll"><table><thead><tr><th>Name</th><th>Type</th><th>Value / Description</th></tr></thead><tbody>${list.map(c=>`<tr><td>${olink(c)}</td><td class="k">${esc(c.type||c.kind)}</td><td class="v">${esc(attr(c,'Value')||attr(c,'Description')||'')}</td></tr>`).join('')}</tbody></table></div>`;
+}
+function refsHTML(o){
+  const names=[o.name.toLowerCase()];const al=attr(o,'Alias');if(al)names.push(al.toLowerCase());
+  const re=new RegExp('(^|[^\\w])('+names.map(n=>n.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('|')+')(?![\\w])','i');
+  const hits=[];
+  for(const x of D.all){if(x===o||x===D.root||x.merged)continue;
+    if(!names.some(n=>blob(x).includes(n)))continue; // fast skip
+    let w=x.attrs.find(([k,v])=>k.toLowerCase()!=='name'&&re.test(v));
+    let where=w?w[0]+' : '+w[1]:'';
+    if(!w){const tl=x.text.find(l=>re.test(l));if(tl!==undefined)where='text: '+tl.trim()}
+    if(where)hits.push([x,where]);if(hits.length>=500)break}
+  if(!hits.length)return '<p class="note">No other item mentions this name.</p>';
+  return `<p class="note">${hits.length}${hits.length>=500?'+':''} items mention "${esc(o.name)}" in an attribute or in program text.</p>
+  <div class="scroll"><table><tbody>${hits.map(([x,w])=>`<tr><td>${olink(x)}</td><td class="k">${esc(x.type||x.kind)}</td><td class="v mono">${esc(w.slice(0,200))}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function renderType(t){
+  const list=D.byType.get(t)||[];
+  const freq=new Map();for(const o of list)for(const [k] of o.attrs)freq.set(k,(freq.get(k)||0)+1);
+  const skip=new Set(['Type']);
+  const cols=[...freq.entries()].filter(([k])=>!skip.has(k)).sort((a,b)=>b[1]-a[1]).map(x=>x[0]);
+  const st=cur.st||(cur.st={sort:null,dir:1,f:'',cols:cols.slice(0,8),limit:1000});
+  const draw=()=>{
+    const f=st.f.toLowerCase();
+    const vals=o=>o._v??=(o.name+'\n'+o.attrs.map(a=>a[1]).join('\n')).toLowerCase(); // cached per row
+    let rows=f?list.filter(o=>vals(o).includes(f)):list;
+    if(st.sort!==null){const k=st.sort; // work out each row's sort key once, then sort
+      const keyed=rows.map(o=>{const v=k==='#name'?o.name:attr(o,k),n=v.trim()===''?NaN:+v;return [o,v,n]});
+      const col=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'});
+      keyed.sort((a,b)=>(!isNaN(a[2])&&!isNaN(b[2])?a[2]-b[2]:col.compare(a[1],b[1]))*st.dir);rows=keyed.map(x=>x[0])}
+    const shown=rows.slice(0,st.limit);
+    view.querySelector('#tt').innerHTML=`<thead><tr><th data-s="#name">Name</th>${st.cols.map(c=>`<th data-s="${esc(c)}">${esc(c)}${st.sort===c?(st.dir>0?' ▲':' ▼'):''}</th>`).join('')}</tr></thead>
+    <tbody>${shown.map(o=>`<tr><td>${olink(o)}</td>${st.cols.map(c=>`<td class="v">${esc(attr(o,c))}</td>`).join('')}</tr>`).join('')}</tbody>`;
+    view.querySelector('#cnt').textContent=`${rows.length.toLocaleString()} of ${list.length.toLocaleString()} shown`;
+    const more=$('#more');more.hidden=rows.length<=st.limit;more.textContent=`Show ${Math.min(1000,rows.length-st.limit).toLocaleString()} more rows (${shown.length.toLocaleString()} of ${rows.length.toLocaleString()} on screen)`;
+    view.querySelectorAll('#tt th').forEach(h=>h.onclick=()=>{const s=h.dataset.s;if(st.sort===s)st.dir*=-1;else{st.sort=s;st.dir=1}draw()});
+    st.rows=rows;
+  };
+  view.innerHTML=`${pathBar([{label:'All objects of type '+t}])}<h2 class="t">${esc(t)}</h2><p class="sub">${list.length.toLocaleString()} objects · ${cols.length} distinct attributes</p>
+  <div class="bar"><span class="clr rows"><input id="tfi" placeholder="Filter rows…" value="${esc(st.f)}"><button class="x" type="button" data-clear="tfi" aria-label="Clear filter" title="Clear">×</button></span><button class="btn" id="csv">Copy as CSV</button><span class="note" id="cnt"></span></div>
+  <details open><summary class="note" style="cursor:pointer">Show/hide columns (${st.cols.length} of ${cols.length} shown)</summary><div style="display:flex;flex-wrap:wrap;gap:4px 14px;padding:8px 0">${cols.map(c=>`<label class="note"><input type="checkbox" data-c="${esc(c)}" ${st.cols.includes(c)?'checked':''}> ${esc(c)} <span>(${freq.get(c)})</span></label>`).join('')}</div></details>
+  <div class="scroll"><table id="tt"></table></div><div class="bar"><button class="btn" id="more" hidden></button></div>`;
+  let ft;$('#tfi').oninput=e=>{clearTimeout(ft);ft=setTimeout(()=>{st.f=e.target.value;st.limit=1000;draw()},180)}; // wait for a pause in typing
+  $('#more').onclick=()=>{st.limit+=1000;draw()};
+  view.querySelectorAll('[data-c]').forEach(c=>c.onchange=()=>{st.cols=cols.filter(k=>view.querySelector(`[data-c="${CSS.escape(k)}"]`).checked);draw()});
+  $('#csv').onclick=()=>{const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
+    const txt=[['Name',...st.cols].map(q).join(','),...st.rows.map(o=>[o.name,...st.cols.map(c=>attr(o,c))].map(q).join(','))].join('\r\n');
+    navigator.clipboard.writeText(txt).then(()=>toast(st.rows.length+' rows copied as CSV, paste into Excel'),()=>toast('Copy blocked by browser'))};
+  draw();
+}
+
+function renderSearch(q){
+  const ql=q.toLowerCase(),hits=[];
+  for(const o of D.all){if(o===D.root||o.merged)continue;
+    if(!blob(o).includes(ql))continue; // fast skip: nothing in this item matches
+    let w='',score=0;
+    if(o.name.toLowerCase().includes(ql)){score=o.name.toLowerCase()===ql?3:2;w='name'}
+    else if(o.type.toLowerCase().includes(ql)){score=1.5;w='Type : '+o.type}
+    else{const a=o.attrs.find(a=>a[1].toLowerCase().includes(ql)||a[0].toLowerCase()===ql);
+      if(a){score=1;w=a[0]+' : '+a[1]}else{const l=o.text.find(l=>l.toLowerCase().includes(ql));if(l!==undefined){score=.5;w='text: '+l.trim()}}}
+    if(score)hits.push([score,o,w]);
+  }
+  hits.sort((a,b)=>b[0]-a[0]);
+  const hl=s=>{let out='',i=0,j;const sl=s.toLowerCase(); // mark matches in the raw text, escaping every piece
+    while(ql&&(j=sl.indexOf(ql,i))>=0){out+=esc(s.slice(i,j))+'<mark>'+esc(s.slice(j,j+ql.length))+'</mark>';i=j+ql.length}
+    return out+esc(s.slice(i))};
+  view.innerHTML=`${pathBar([{label:'Search results'}])}<h2 class="t">Search: “${esc(q)}”</h2><p class="sub">${hits.length.toLocaleString()} matches${hits.length>600?' · showing first 600':''}</p>
+  ${hits.slice(0,600).map(([s,o,w])=>`<div class="res">${olink(o)} <span class="s">${esc(o.type||o.kind)}</span>${w!=='name'?`<div class="s mono">${hl(w.slice(0,220))}</div>`:''}</div>`).join('')||'<p class="note">Nothing found.</p>'}`;
+}
+
+/* ---------- tree ----------
+   Rules: branches start closed (also when filtering); the arrow opens/closes a branch; clicking a name opens it and never
+   closes anything; changing the grouping, typing a new filter, pressing Home or opening another file closes everything;
+   jumping to an item from a link, search or Back opens just the branches leading to it. */
+let treeRoot=[];
+function buildTree(){
+  const mode=$('#mode').value;
+  if(mode==='struct')treeRoot=D.root.children.map(o=>({o}));
+  else if(mode==='type')treeRoot=[...D.byType.entries()].sort((a,b)=>(a[0]==='Sectionless')-(b[0]==='Sectionless')||a[0].localeCompare(b[0])) /* Sectionless always last */.map(([t,l])=>({label:t,count:l.length,kids:l.slice().sort((a,b)=>a.name.localeCompare(b.name)).map(o=>({o,leaf:true}))}));
+  else{ // by DeviceId / path-like attribute
+    const g=new Map();
+    for(const o of D.all){if(o===D.root||o.merged)continue;const p=attr(o,'DeviceId')||attr(o,'Path')||attr(o,'Owner')||'(no DeviceId)';(g.get(p)||g.set(p,[]).get(p)).push(o)}
+    treeRoot=[...g.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([t,l])=>({label:t,count:l.length,kids:l.map(o=>({o,leaf:true}))}));
+  }
+  openSet=new Set();if(cur?.v==='obj')reveal(D.all[cur.id]);drawTree();
+}
+$('#mode').onchange=()=>D&&buildTree();
+let tft,lastF='';$('#tf').oninput=()=>{clearTimeout(tft);tft=setTimeout(()=>{const f=$('#tf').value.trim().toLowerCase();if(f!==lastF){lastF=f;openSet=new Set()}drawTree(false)},200)};
+// keys of the branches that lead to an item, for the current grouping
+function pathKeys(o){
+  if(!o)return [];const mode=$('#mode').value,keys=[];
+  if(mode==='struct'){let x=o.parent;while(x&&x!==D.root){keys.push('o'+x.id);x=x.parent}}
+  else{const i=treeRoot.findIndex(g=>g.kids.some(k=>k.o===o));if(i>=0)keys.push('g'+i)}
+  return keys;
+}
+function reveal(o){for(const k of pathKeys(o))openSet.add(k)}
+function drawTree(follow=true){ // follow: scroll the list to the highlighted item (not when just opening/closing a branch)
+  if(!D)return;
+  const f=$('#tf').value.trim().toLowerCase();
+  const out=[];let count=0;const PER=500,LIMIT=8000; // up to 500 entries per open branch; headings are never cut off
+  const match=o=>o.name.toLowerCase().includes(f)||o.type.toLowerCase().includes(f);
+  // Which items match or contain a match: one pass from the deepest items upward (children always come after
+  // their parent in D.all), so no recursion and no depth limit
+  const hit=new Set();if(f)for(let i=D.all.length-1;i>=0;i--){const o=D.all[i];if(match(o)||o.children.some(c=>hit.has(c)))hit.add(o)}
+  const curO=cur?.v==='obj'?D.all[cur.id]:null;
+  const vis=kids=>{const v=kids.slice(0,PER);if(curO&&kids.length>PER){const c=kids.find((k,i)=>i>=PER&&(k.o||k)===curO);if(c)v.push(c)}return v}; // the current item always shows
+  const more=n=>{if(n>PER)out.push(`<p class="note tmore">…and ${(n-PER).toLocaleString()} more. Type in the filter box above to find them.</p>`)};
+  function node(n,key){
+    if(count>LIMIT)return;
+    if(n.o){
+      const o=n.o;let kids=n.leaf?[]:o.children;
+      if(f){if(!hit.has(o))return;kids=kids.filter(c=>hit.has(c))} // while filtering, a branch only holds matches
+      const open=openSet.has('o'+o.id);count++;
+      out.push(`<div class="n" data-id="${o.id}" data-k="o${o.id}"><span class="tw" ${kids.length?`role="button" aria-label="${open?'Close':'Open'} ${esc(o.name)}"`:''}>${kids.length?(open?'▾':'▸'):'·'}</span><span>${esc(o.name)}</span><span class="ty">${esc(o.type||o.kind)}${f&&kids.length?` · ${kids.length} match${kids.length===1?'':'es'}`:''}</span></div>`);
+      if(open&&kids.length){out.push('<div class="kids">');vis(kids).forEach(c=>node({o:c}));more(kids.length);out.push('</div>')}
+    }else{
+      const all=!f||n.label.toLowerCase().includes(f),kids=all?n.kids:n.kids.filter(k=>match(k.o));
+      if(f&&!kids.length)return;
+      const open=openSet.has('g'+key);count++;
+      out.push(`<div class="n" data-k="g${key}" data-g="${esc(n.label)}"><span class="tw" role="button" aria-label="${open?'Close':'Open'} ${esc(n.label)}">${open?'▾':'▸'}</span><span>${esc(n.label)}</span><span class="ty">${f&&!all?kids.length+' of '+n.count:n.count}</span></div>`);
+      if(open){out.push('<div class="kids">');vis(kids).forEach(k=>node(k));more(kids.length);out.push('</div>')}
+    }
+  }
+  treeRoot.forEach((n,i)=>node(n,i));
+  if(count>LIMIT)out.push('<p class="note tmore">The list is very long. Close some branches or type in the filter box above.</p>');
+  const y=tree.scrollTop;
+  tree.innerHTML=out.join('')||'<p class="note" style="padding:0 12px">Nothing matches.</p>';
+  tree.scrollTop=y; // opening or closing a branch keeps the list where it was
+  markTree(follow);
+}
+let fromTree=false;
+tree.onclick=e=>{
+  const n=e.target.closest('.n');if(!n)return;
+  const k=n.dataset.k,arrow=e.target.classList.contains('tw');
+  if(arrow){openSet.has(k)?openSet.delete(k):openSet.add(k);drawTree(false);return} // the arrow is the only thing that closes
+  openSet.add(k); // clicking a name opens it, never closes it
+  fromTree=true;
+  if(n.dataset.g){if($('#mode').value==='type')go({v:'type',t:n.dataset.g});drawTree()}
+  else go({v:'obj',id:+n.dataset.id});
+  fromTree=false;
+};
+// called on every page change: jumps from outside the tree open just the way to the item
+function syncTree(){
+  if(!D)return;
+  if(cur?.v==='obj'&&!fromTree){const keys=pathKeys(D.all[cur.id]);if(keys.some(k=>!openSet.has(k)))openSet=new Set(keys)}
+  drawTree();
+}
+function markTree(follow=true){tree.querySelectorAll('.n.sel').forEach(n=>n.classList.remove('sel'));
+  if(cur?.v==='obj'){const n=tree.querySelector(`.n[data-id="${cur.id}"]`);if(n){n.classList.add('sel');if(follow)n.scrollIntoView({block:'nearest'})}}}
+
+render();
+})();
+</script>
+</body>
+</html>
