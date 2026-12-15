@@ -9,7 +9,7 @@ Everything runs in the browser. Files never leave the computer.
 
 ## Why
 
-Continuum dump files are plain text, but their original viewer is no longer available, and the raw files are hard to read. The goal was a simple tool a non-technical person could open, drop a file on, and click through. Not a recreation of the vendor software. It was later broadened to other file types.
+Continuum dump files are plain text, but the original viewer wasn't available to the people who needed to read them, and the raw files are hard to read. The goal was a simple tool a non-technical person could open, drop a file on, and click through. Not a recreation of the vendor software. It was later broadened to other file types.
 
 No real dump files or site data are included in this repository.
 

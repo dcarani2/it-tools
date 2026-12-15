@@ -182,7 +182,6 @@ header .btn.side:hover{background:#ffc23d;border-color:#ffc23d}
 <p>A browser tool that makes Andover Continuum <code>.dmp</code> dump files readable again: clickable tree, item pages, sortable tables, search. It also opens other common file types. Everything runs in the browser; files never leave the computer.</p>
 <ul>
 <li><strong>Source:</strong> github.com/dcarani2/it-tools (folder <code>data-file-viewer</code>)</li>
-<li><strong>Offline version:</strong> <code>data-file-viewer.html</code>, a single file you can open in any modern browser (Chrome, Edge, Firefox, Safari)</li>
 <li><strong>Built:</strong> December 2026, with Claude</li>
 </ul>
 <hr />
@@ -254,7 +253,7 @@ header .btn.side:hover{background:#ffc23d;border-color:#ffc23d}
 <h2>Limits and behavior worth knowing</h2>
 <ul>
 <li><strong>Text file size:</strong> the limit is worked out from the browser. Chrome and Edge report their memory; Firefox and Safari get a safe ~170 MB default. The test browser allowed about 298 MB. A warning pop-up appears from about 40% of the limit. Binary files (crash dumps etc.) have no limit; they're read 8 MB at a time.</li>
-<li><strong>PDFs, offline copy:</strong> the published version ships PDF.js (Mozilla's PDF reader, v6.4.299) in its own files. The offline single file downloads PDF.js from cdnjs the first time a PDF is opened. Only the reader is downloaded, never the PDF. With no internet it falls back to the basic binary view with a note.</li>
+<li><strong>PDFs:</strong> PDF.js (Mozilla's PDF reader, v6.4.299) is included as <code>pdf.min.js</code> and <code>pdf.worker.min.js</code>, loaded only when a PDF is opened.</li>
 <li><strong>PDFs, other cases:</strong> password-protected PDFs say so, damaged ones say they're damaged, and PDF text is read from up to 3,000 pages. PDF.js sometimes runs on the page itself instead of a background helper, which is slower on huge PDFs but otherwise identical.</li>
 <li><strong>Sidebar:</strong> shows up to 500 entries per open branch, then "…and N more". Use the filter box to find the rest.</li>
 <li><strong>Remembered in the browser:</strong> the text size and sidebar choice (per browser, not per user).</li>
@@ -328,11 +327,9 @@ header .btn.side:hover{background:#ffc23d;border-color:#ffc23d}
 <li>13 deliberately malicious files: script-injection text in every field and in the file name, 20,000–100,000-level nesting, 3-million-character lines. All were safe, with no outside requests.</li>
 <li>Phone, laptop and 1440p screen sizes</li>
 </ul>
-<h3>Publishing notes</h3>
+<h3>Files</h3>
 <ul>
-<li><strong>Published artifact:</strong> has three files, <code>index.html</code> (this page), <code>pdf.min.js</code> and <code>pdf.worker.min.js</code> (PDF.js 6.4.299, copied from the <code>pdfjs-dist</code> npm package).</li>
-<li><strong>Updating the page:</strong> republish only <code>index.html</code>; the PDF.js files are kept.</li>
-<li><strong>Version ids:</strong> the version before PDF support was <code>1796658172-d3a7</code>. The final version is the latest in the artifact's history.</li>
+<li><code>index.html</code> (this page), plus <code>pdf.min.js</code> and <code>pdf.worker.min.js</code> (PDF.js 6.4.299 from the <code>pdfjs-dist</code> npm package).</li>
 </ul></template>
 <div class="toast" id="toast"></div>
 
@@ -600,7 +597,7 @@ function binaryD(head,size,strs,fname,capped){
 }
 function parseBinary(b,fname){const sc=strScanner();sc.feed(b,0);const strs=sc.done();return binaryD(b,b.length,strs,fname,strs.length>=80000)}
 
-// Picks a reader. Continuum dumps go through parseDump exactly as before.
+// Picks a reader based on the file contents.
 function readAny(buf,text,fname){
   const b=new Uint8Array(buf);
   if(isBinary(b))return parseBinary(b,fname);
@@ -722,7 +719,7 @@ const imgHTML=()=>D.image?`<figure class="imgv" title="Click to switch between f
 view.addEventListener('click',e=>{const f=e.target.closest('.imgv');if(f)f.classList.toggle('full')});
 
 /* ---------- PDF (pages as pictures + their text), using the PDF.js library ---------- */
-// Loaded only when a PDF is opened: first from the viewer's own files (no outside request), else from cdnjs (offline copy).
+// Loaded only when a PDF is opened: first from the files next to this page, else from cdnjs as a fallback.
 const PDFJS_CDN='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/6.4.299/';
 let pdfLib=null;
 async function getPdfJs(){
@@ -927,7 +924,7 @@ async function load(file){
       if(r&&!r.password)nd=r;
       else{ // fall back to the basic binary view, with the reason
         if(r?.password)why='This PDF is password-protected, so its pages can\'t be shown.';
-        else if(!why)why='The PDF reader could not be loaded (the offline copy needs an internet connection the first time it opens a PDF).';
+        else if(!why)why='The PDF reader could not be loaded. Check that pdf.min.js and pdf.worker.min.js are in the same folder as this page.';
         busy('Reading '+file.name);nd=await scanBinaryFile(file,my);if(!nd)return;
         nd.all.find(o=>o.kind==='Info')?.attrs.unshift(['Note',why,-1]);
       }

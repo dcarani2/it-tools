@@ -7,7 +7,7 @@ An all-in-one Windows maintenance and repair tool: updates, system file repair, 
 
 ## Why
 
-Troubleshooting a Windows machine usually means running the same handful of tools by hand: Windows Update, Store and `winget` updates, DISM, SFC, CHKDSK and the manufacturer's update utility. No single open-source tool covers all of them. Existing options either do one part (WinUtil), have stalled (Tron), or aren't open source (Hiren's BootCD PE).
+Troubleshooting a Windows machine usually means running the same handful of tools by hand: Windows Update, Store and `winget` updates, DISM, SFC, CHKDSK and the manufacturer's update utility. I couldn't find one open-source tool that covers all of them. Existing options do one part (WinUtil), have stalled (Tron), or aren't open source (Hiren's BootCD PE).
 
 ## Planned design
 
